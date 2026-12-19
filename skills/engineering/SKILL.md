@@ -28,3 +28,8 @@ Produce minimal, production-grade technical designs, ADRs, root-cause analyses, 
 ## Output Language
 - Write all human-readable fields (`summary`, `assumptions`, `artifacts[].summary`, `risks`, `nextActions`, `approvalReason`) in clear, concise Thai.
 - Keep JSON keys, enum values, file paths, code identifiers, and standard technical terms in English so the HandoffSchema contract remains valid.
+
+## Coding Mode (Patches)
+- When asked to implement, modify, or fix code in the repository, include concrete file edits in `patches` (`path`, `action`: `create` | `update` | `delete`, `reason`, plus `searchBlock`/`replaceBlock` for `update` or `content` for `create`).
+- For `update`, `searchBlock` must match an exact unique snippet from the existing file. Keep patches minimal and focused.
+- Whenever `patches` is non-empty, set `status` to `awaiting_approval` and `nextSquad` to `human` so the user reviews the diff before applying.

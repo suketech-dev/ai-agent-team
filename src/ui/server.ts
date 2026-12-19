@@ -1,3 +1,5 @@
+import { applyPatches, previewPatches } from "../adapters/repo-writer.js";
+import type { CodePatch } from "../contracts/handoff.js";
 import http from "node:http";
 import { z } from "zod";
 import type { ModelsConfig, SquadsConfig } from "../config.js";
@@ -57,6 +59,38 @@ function readBody(req: http.IncomingMessage, maxBytes = 16384): Promise<string> 
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
+}
+
+
+function isAllowedLocalOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractRunPatches(detail: { steps: Array<Record<string, unknown>> }): CodePatch[] {
+  let latest: CodePatch[] = [];
+  for (const step of detail.steps) {
+    let handoff = step["handoff"] as { patches?: unknown } | undefined;
+    if (!handoff && typeof step["handoff_json"] === "string") {
+      try {
+        handoff = JSON.parse(step["handoff_json"]) as { patches?: unknown };
+      } catch {
+        handoff = undefined;
+      }
+    }
+    if (handoff && Array.isArray(handoff.patches) && handoff.patches.length > 0) {
+      latest = handoff.patches as CodePatch[];
+    }
+  }
+  return latest;
 }
 
 function renderControlPlaneHtml(targetRepo: string, presets: string[]): string {
@@ -234,6 +268,22 @@ function renderControlPlaneHtml(targetRepo: string, presets: string[]): string {
       body { grid-template-columns: 52px 1fr; }
       .sidebar { display: none; }
     }
+  
+    .patch-card { margin-top: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: hidden; }
+    .patch-card-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; font-size: 13px; }
+    .patch-item { border-bottom: 1px solid var(--border); padding: 10px 14px; }
+    .patch-item:last-child { border-bottom: none; }
+    .patch-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; margin-bottom: 6px; }
+    .patch-badge { font-size: 10px; font-weight: 700; text-transform: uppercase; padding: 2px 6px; border-radius: 999px; background: rgba(233, 84, 32, 0.16); color: #e95420; }
+    .patch-err { color: #f87171; font-size: 12px; margin-top: 4px; }
+    .diff-box { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,0.28); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.45; overflow-x: auto; white-space: pre; }
+    .diff-add { color: #4ade80; display: block; }
+    .diff-del { color: #f87171; display: block; }
+    .diff-ctx { opacity: 0.72; display: block; }
+    .patch-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; background: rgba(233, 84, 32, 0.06); }
+    .btn-apply { background: #e95420; color: #fff; border: none; border-radius: 8px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+    .btn-apply:disabled { opacity: 0.45; cursor: not-allowed; }
+
   </style>
 </head>
 <body>
@@ -433,6 +483,7 @@ function renderControlPlaneHtml(targetRepo: string, presets: string[]): string {
           </div>
         </div>
         \${stepsHtml}
+        <div id="patchPanel"></div>
         \${liveBar}
         \${approvalBar}
         \${resumeBar}
@@ -458,6 +509,51 @@ function renderControlPlaneHtml(targetRepo: string, presets: string[]): string {
         };
       }
 
+      (async () => {
+        const panel = document.getElementById("patchPanel");
+        if (!panel) return;
+        try {
+          const pr = await fetch("/api/runs/" + encodeURIComponent(runId) + "/patches");
+          if (!pr.ok) return;
+          const pd = await pr.json();
+          if (!pd.count) return;
+          const renderDiff = (diffText) => (diffText || "").split(String.fromCharCode(10)).map((line) => {
+            const cls = line.startsWith("+ ") ? "diff-add" : line.startsWith("- ") ? "diff-del" : "diff-ctx";
+            return '<span class="' + cls + '">' + esc(line) + '</span>';
+          }).join("");
+          const itemsHtml = pd.items.map((it) => {
+            const body = it.error
+              ? '<div class="patch-err">Error: ' + esc(it.error) + '</div>'
+              : '<div class="diff-box">' + renderDiff(it.diff) + '</div>';
+            return '<div class="patch-item"><div class="patch-meta"><span class="patch-badge">' + esc(it.action) + '</span><code>' + esc(it.path) + '</code><span> - ' + esc(it.reason) + '</span></div>' + body + '</div>';
+          }).join("");
+          const badge = pd.ok ? "Ready to Apply" : "Validation Error";
+          const disabledAttr = pd.ok ? "" : " disabled";
+          panel.innerHTML =
+            '<div class="patch-card">' +
+            '<div class="patch-card-head"><span>Code Changes (' + pd.count + ' files)</span><span>' + badge + '</span></div>' +
+            itemsHtml +
+            '<div class="patch-actions"><span id="patchStatus" style="font-size:12px;opacity:0.85;">ตรวจ Diff ก่อนกดเขียนลงไฟล์จริง</span>' +
+            '<button id="applyPatchesBtn" class="btn-apply"' + disabledAttr + '>Apply Patches (' + pd.count + ')</button></div></div>';
+          const applyBtn = document.getElementById("applyPatchesBtn");
+          const statusEl = document.getElementById("patchStatus");
+          if (applyBtn) {
+            applyBtn.onclick = async () => {
+              applyBtn.disabled = true;
+              if (statusEl) statusEl.textContent = "กำลังเขียนไฟล์ลงโปรเจกต์...";
+              const ar = await fetch("/api/runs/" + encodeURIComponent(runId) + "/apply-patches", { method: "POST" });
+              const ad = await ar.json();
+              if (ar.ok && ad.ok) {
+                if (statusEl) statusEl.textContent = "เขียนไฟล์สำเร็จ " + ad.appliedCount + " ไฟล์แล้ว";
+                loadRuns(false);
+              } else {
+                if (statusEl) statusEl.textContent = "ไม่สำเร็จ: " + (ad.error || "Unknown error");
+                applyBtn.disabled = false;
+              }
+            };
+          }
+        } catch {}
+      })();
       if (r.status === "running" && r.mode === "free") {
         pollTimer = setTimeout(() => loadDetail(runId), 1200);
       }
@@ -510,11 +606,15 @@ function renderControlPlaneHtml(targetRepo: string, presets: string[]): string {
 }
 
 export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiServerDeps): http.Server {
-  const presets = deps ? Object.keys(deps.squads.presets) : ["core", "fullstack", "data", "review"];
+  const presets = deps ? Object.keys(deps.squads.presets) : ["core", "fullstack", "data", "review", "code"];
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
+    if (req.method === "POST" && !isAllowedLocalOrigin(req.headers.origin)) {
+      sendJson(res, 403, { error: "Forbidden cross-origin request" });
+      return;
+    }
 
     try {
       if (req.method === "GET" && pathname === "/") {
@@ -623,6 +723,59 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           store.updateRun(runId, "blocked", store.getRun(runId)?.current_squad ?? null);
         });
         sendJson(res, 202, { ok: true, runId, status: "running" });
+        return;
+      }
+
+      const patchesMatch = pathname.match(/^\/api\/runs\/([^/]+)\/patches$/);
+      if (req.method === "GET" && patchesMatch && patchesMatch[1]) {
+        const runId = decodeURIComponent(patchesMatch[1]);
+        const detail = store.getRunDetail(runId);
+        if (!detail) {
+          sendJson(res, 404, { error: "Run not found" });
+          return;
+        }
+        const patches = extractRunPatches(detail as unknown as { steps: Array<Record<string, unknown>> });
+        const preview = previewPatches(targetRepo, patches, deps?.squads.security.denyPatterns ?? []);
+        sendJson(res, 200, {
+          runId,
+          count: patches.length,
+          ok: preview.ok,
+          items: preview.items.map(({ path, action, reason, ok, error, diff }) => ({
+            path,
+            action,
+            reason,
+            ok,
+            error,
+            diff,
+          })),
+        });
+        return;
+      }
+
+      const applyPatchesMatch = pathname.match(/^\/api\/runs\/([^/]+)\/apply-patches$/);
+      if (req.method === "POST" && applyPatchesMatch && applyPatchesMatch[1]) {
+        const runId = decodeURIComponent(applyPatchesMatch[1]);
+        const detail = store.getRunDetail(runId);
+        if (!detail) {
+          sendJson(res, 404, { error: "Run not found" });
+          return;
+        }
+        const patches = extractRunPatches(detail as unknown as { steps: Array<Record<string, unknown>> });
+        if (patches.length === 0) {
+          sendJson(res, 400, { error: "No patches found in this run" });
+          return;
+        }
+        const applied = applyPatches(targetRepo, patches, deps?.squads.security.denyPatterns ?? []);
+        if (!applied.ok) {
+          sendJson(res, 409, { ok: false, error: applied.error });
+          return;
+        }
+        store.decideApproval(runId, "approved", "Applied patches via Studio UI");
+        sendJson(res, 200, {
+          ok: true,
+          appliedCount: applied.appliedCount,
+          files: applied.files.map((f) => ({ path: f.path, action: f.action })),
+        });
         return;
       }
 

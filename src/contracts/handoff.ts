@@ -33,6 +33,21 @@ export const NextSquadSchema = z.enum([
 ]);
 export type NextSquad = z.infer<typeof NextSquadSchema>;
 
+export const PatchActionSchema = z.enum(["create", "update", "delete"]);
+export type PatchAction = z.infer<typeof PatchActionSchema>;
+
+export const CodePatchSchema = z
+  .object({
+    path: z.string().min(1),
+    action: PatchActionSchema,
+    reason: z.string().min(1),
+    searchBlock: z.string().optional(),
+    replaceBlock: z.string().optional(),
+    content: z.string().optional(),
+  })
+  .strict();
+export type CodePatch = z.infer<typeof CodePatchSchema>;
+
 export const HandoffSchema = z
   .object({
     schemaVersion: z.literal("1"),
@@ -51,6 +66,7 @@ export const HandoffSchema = z
     assumptions: z.array(z.string()),
     blockers: z.array(z.string()),
     nextSquad: NextSquadSchema,
+    patches: z.array(CodePatchSchema).optional(),
   })
   .strict();
 
@@ -94,6 +110,22 @@ export const HandoffJsonSchema: Record<string, unknown> = {
     assumptions: { type: "array", items: { type: "string" } },
     blockers: { type: "array", items: { type: "string" } },
     nextSquad: { type: "string", enum: ["product", "design", "data", "engineering", "qa", "human", "done"] },
+    patches: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "action", "reason"],
+        properties: {
+          path: { type: "string" },
+          action: { type: "string", enum: ["create", "update", "delete"] },
+          reason: { type: "string" },
+          searchBlock: { type: "string" },
+          replaceBlock: { type: "string" },
+          content: { type: "string" },
+        },
+      },
+    },
   },
 };
 

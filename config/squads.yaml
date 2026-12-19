@@ -5,6 +5,7 @@ presets:
   fullstack: [orchestrator, product, design, engineering, qa]
   data: [orchestrator, product, data, engineering, qa]
   review: [orchestrator, engineering, qa]
+  code: [orchestrator, engineering, qa]
 squads:
   orchestrator:
     role: "Lead Orchestrator"
