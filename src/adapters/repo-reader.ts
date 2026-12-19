@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isBinaryBuffer, isDeniedRelativePath } from "./path-guard.js";
 
 export interface SelectedFileContent {
   relativePath: string;
@@ -13,18 +14,7 @@ export interface SelectedFilesResult {
 }
 
 export function isPathDenied(rel: string, patterns: string[]): boolean {
-  const n = rel.replace(/\\/g, "/");
-  const segs = n.split("/");
-  const base = segs[segs.length - 1] ?? "";
-  return patterns.some((p) =>
-    p.endsWith("/")
-      ? segs.includes(p.slice(0, -1))
-      : p.startsWith("*.")
-        ? base.toLowerCase().endsWith(p.slice(1).toLowerCase())
-        : p.endsWith("*")
-          ? base.toLowerCase().startsWith(p.slice(0, -1).toLowerCase())
-          : base === p || n === p
-  );
+  return isDeniedRelativePath(rel, patterns);
 }
 
 export function readRepoSnapshot(
@@ -60,6 +50,7 @@ export function readSelectedFiles(
   opts: { maxFileBytes: number; maxTotalBytes: number; denyPatterns: string[] }
 ): SelectedFilesResult {
   const resolvedRoot = path.resolve(repoRoot);
+  const realRoot = fs.existsSync(resolvedRoot) ? fs.realpathSync(resolvedRoot) : resolvedRoot;
   const included: SelectedFileContent[] = [];
   const skipped: Array<{ path: string; reason: string }> = [];
   let totalBytes = 0;
@@ -82,13 +73,18 @@ export function readSelectedFiles(
       skipped.push({ path: rel, reason: "not_found" });
       continue;
     }
+    const realFile = fs.realpathSync(abs);
+    if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) {
+      skipped.push({ path: rel, reason: "outside_repo" });
+      continue;
+    }
     const stat = fs.statSync(abs);
     if (stat.size > opts.maxFileBytes || totalBytes + stat.size > opts.maxTotalBytes) {
       skipped.push({ path: rel, reason: "size_limit_exceeded" });
       continue;
     }
     const buf = fs.readFileSync(abs);
-    if (buf.includes(0)) {
+    if (isBinaryBuffer(buf, buf.length)) {
       skipped.push({ path: rel, reason: "binary_file" });
       continue;
     }

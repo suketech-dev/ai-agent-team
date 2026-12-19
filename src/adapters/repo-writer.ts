@@ -1,26 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { CodePatch } from "../contracts/handoff.js";
+import { resolveSafeRepoPath } from "./path-guard.js";
 
 export const DEFAULT_MAX_WRITE_BYTES = 262_144;
 export const DEFAULT_MAX_PATCHES = 20;
-
-const DEFAULT_DENY_PATTERNS = [
-  ".env",
-  ".env.*",
-  "*.pem",
-  "*.key",
-  "credentials*",
-  "secrets*",
-  "node_modules/",
-  ".git/",
-  "dist/",
-  "build/",
-  ".ai-team/",
-  "*.db",
-  "*.db-shm",
-  "*.db-wal",
-];
 
 export interface PatchWriterOptions {
   denyPatterns?: string[];
@@ -70,78 +54,12 @@ function normalizeOptions(input?: string[] | PatchWriterOptions): Required<Patch
   };
 }
 
-function globToRegex(pattern: string): RegExp {
-  const escaped = pattern
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, "[^/]*");
-  return new RegExp(`^${escaped}$`, "i");
-}
-
-function isDeniedRelativePath(relPosix: string, denyPatterns: string[]): boolean {
-  const segments = relPosix.split("/").filter(Boolean);
-  const baseName = segments[segments.length - 1] ?? "";
-
-  for (const rawPattern of denyPatterns) {
-    const pattern = rawPattern.trim();
-    if (!pattern) continue;
-    if (pattern.endsWith("/")) {
-      const dirName = pattern.slice(0, -1).toLowerCase();
-      if (segments.some((seg) => seg.toLowerCase() === dirName)) {
-        return true;
-      }
-      continue;
-    }
-    const regex = globToRegex(pattern);
-    if (regex.test(baseName) || regex.test(relPosix) || segments.some((seg) => regex.test(seg))) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function resolveSafeWritePath(
   repoRoot: string,
   relPath: string,
   extraDenyPatterns: string[] = []
 ): { ok: true; absPath: string; relPosix: string } | { ok: false; error: string } {
-  const trimmed = relPath.trim();
-  if (!trimmed || trimmed.includes("\0")) {
-    return { ok: false, error: "Invalid empty or null-byte path" };
-  }
-  if (path.isAbsolute(trimmed)) {
-    return { ok: false, error: `Absolute paths are blocked: ${trimmed}` };
-  }
-
-  const absRepo = path.resolve(repoRoot);
-  const absTarget = path.resolve(absRepo, trimmed);
-  const relFromRepo = path.relative(absRepo, absTarget);
-  if (!relFromRepo || relFromRepo.startsWith("..") || path.isAbsolute(relFromRepo)) {
-    return { ok: false, error: `Path traversal blocked: ${trimmed}` };
-  }
-
-  const relPosix = relFromRepo.split(path.sep).join("/");
-  const combinedDeny = [...DEFAULT_DENY_PATTERNS, ...extraDenyPatterns];
-  if (isDeniedRelativePath(relPosix, combinedDeny)) {
-    return { ok: false, error: `Security denylist blocked path: ${relPosix}` };
-  }
-
-  if (fs.existsSync(absRepo)) {
-    const realRepo = fs.realpathSync(absRepo);
-    let probe = absTarget;
-    while (!fs.existsSync(probe)) {
-      const parent = path.dirname(probe);
-      if (parent === probe) break;
-      probe = parent;
-    }
-    if (fs.existsSync(probe)) {
-      const realProbe = fs.realpathSync(probe);
-      if (realProbe !== realRepo && !realProbe.startsWith(realRepo + path.sep)) {
-        return { ok: false, error: `Symlink escape blocked: ${relPosix}` };
-      }
-    }
-  }
-
-  return { ok: true, absPath: absTarget, relPosix };
+  return resolveSafeRepoPath(repoRoot, relPath, extraDenyPatterns);
 }
 
 export function buildLineDiff(before: string | null, after: string | null): string {

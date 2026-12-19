@@ -1,0 +1,104 @@
+import http from "node:http";
+import { z } from "zod";
+import type { CodePatch } from "../contracts/handoff.js";
+
+export const SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+} as const;
+
+export const SaveFileBodySchema = z
+  .object({
+    path: z.string().trim().min(1).max(1000),
+    content: z.string(),
+  })
+  .strict();
+
+export const SwitchProjectBodySchema = z
+  .object({
+    path: z.string().trim().min(1).max(1000),
+  })
+  .strict();
+
+export const ApproveBodySchema = z
+  .object({
+    decision: z.enum(["approved", "rejected"]),
+    note: z.string().max(500).optional(),
+  })
+  .strict();
+
+export const CreateRunBodySchema = z
+  .object({
+    goal: z.string().trim().min(1).max(4000),
+    preset: z.string().min(1).default("core"),
+    mode: z.enum(["free", "manual"]).default("free"),
+    focusFiles: z.array(z.string().min(1)).max(20).default([]),
+  })
+  .strict();
+
+export function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    ...SECURITY_HEADERS,
+  });
+  res.end(body);
+}
+
+export function sendHtml(res: http.ServerResponse, html: string): void {
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    ...SECURITY_HEADERS,
+  });
+  res.end(html);
+}
+
+export function readBody(req: http.IncomingMessage, maxBytes = 16384): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error("Payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+export function isAllowedLocalOrigin(originHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function extractRunPatches(detail: { steps: Array<Record<string, unknown>> }): CodePatch[] {
+  let latest: CodePatch[] = [];
+  for (const step of detail.steps) {
+    let handoff = step["handoff"] as { patches?: unknown } | undefined;
+    if (!handoff && typeof step["handoff_json"] === "string") {
+      try {
+        handoff = JSON.parse(step["handoff_json"]) as { patches?: unknown };
+      } catch {
+        handoff = undefined;
+      }
+    }
+    if (handoff && Array.isArray(handoff.patches) && handoff.patches.length > 0) {
+      latest = handoff.patches as CodePatch[];
+    }
+  }
+  return latest;
+}

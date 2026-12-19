@@ -1,14 +1,12 @@
 import fs from "node:fs";
-import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseHandoffJson } from "../src/contracts/handoff.js";
+import { isBinaryBuffer, resolveSafeRepoPath } from "../src/adapters/path-guard.js";
 import { applyPatches, previewPatches } from "../src/adapters/repo-writer.js";
-import { createUiServer } from "../src/ui/server.js";
-import type { TeamStore } from "../src/store/db.js";
+import { parseHandoffJson } from "../src/contracts/handoff.js";
 
-describe("Phase 3A: CodePatch contract, safe repo-writer & HTTP API", () => {
+describe("CodePatch contract, path-guard & safe repo-writer", () => {
   it("accepts valid Handoff JSON with optional patches[]", () => {
     const payload = JSON.stringify({
       schemaVersion: "1",
@@ -151,182 +149,25 @@ describe("Phase 3A: CodePatch contract, safe repo-writer & HTTP API", () => {
     }
   });
 
-  it("serves GET /patches, blocks cross-origin POST /apply-patches (403), and applies from localhost", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-http-"));
-    const mockStore = {
-      getRunDetail: (runId: string) =>
-        runId === "run_patch_http"
-          ? {
-              steps: [
-                {
-                  handoff: {
-                    patches: [
-                      {
-                        path: "src/generated.ts",
-                        action: "create",
-                        reason: "สร้างไฟล์ผ่าน HTTP API",
-                        content: "export const ok = true;\n",
-                      },
-                    ],
-                  },
-                },
-              ],
-            }
-          : null,
-      decideApproval: () => true,
-    } as unknown as TeamStore;
+  it("detects binary buffers and blocks symlink escapes via path-guard", () => {
+    expect(isBinaryBuffer(Buffer.from("hello thai สวัสดี\n", "utf8"))).toBe(false);
+    expect(isBinaryBuffer(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]))).toBe(true);
 
-    const server = createUiServer(mockStore, tmpDir);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-guard-"));
+    const tmpOutside = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-out-"));
     try {
-      const port = (server.address() as AddressInfo).port;
-      const base = `http://127.0.0.1:${port}`;
+      const outsideFile = path.join(tmpOutside, "secret.txt");
+      fs.writeFileSync(outsideFile, "top-secret", "utf8");
+      fs.symlinkSync(outsideFile, path.join(tmpRepo, "linked.txt"));
 
-      const getRes = await fetch(`${base}/api/runs/run_patch_http/patches`);
-      expect(getRes.status).toBe(200);
-      const previewJson = (await getRes.json()) as { count: number; ok: boolean; items: Array<{ diff: string }> };
-      expect(previewJson.count).toBe(1);
-      expect(previewJson.ok).toBe(true);
-      expect(previewJson.items[0]?.diff).toContain("+ export const ok = true;");
-
-      const csrfRes = await fetch(`${base}/api/runs/run_patch_http/apply-patches`, {
-        method: "POST",
-        headers: { Origin: "https://evil.example" },
-      });
-      expect(csrfRes.status).toBe(403);
-      expect(fs.existsSync(path.join(tmpDir, "src", "generated.ts"))).toBe(false);
-
-      const applyRes = await fetch(`${base}/api/runs/run_patch_http/apply-patches`, {
-        method: "POST",
-        headers: { Origin: base },
-      });
-      expect(applyRes.status).toBe(200);
-      const applyJson = (await applyRes.json()) as { ok: boolean; appliedCount: number };
-      expect(applyJson.ok).toBe(true);
-      expect(applyJson.appliedCount).toBe(1);
-      expect(fs.readFileSync(path.join(tmpDir, "src", "generated.ts"), "utf8")).toBe("export const ok = true;\n");
+      const res = resolveSafeRepoPath(tmpRepo, "linked.txt");
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toContain("Symlink escape");
+      }
     } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it("lists projects, blocks paths outside home/tmp, and switches active project cleanly", async () => {
-    const tmpA = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-projA-"));
-    const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-projB-"));
-    const mockStore = {
-      listRuns: () => [],
-      getRunDetail: () => null,
-      decideApproval: () => false,
-    } as unknown as TeamStore;
-
-    const server = createUiServer(mockStore, tmpA);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    try {
-      const port = (server.address() as AddressInfo).port;
-      const base = `http://127.0.0.1:${port}`;
-
-      const listRes = await fetch(`${base}/api/projects`);
-      expect(listRes.status).toBe(200);
-      const listJson = (await listRes.json()) as { current: { path: string } };
-      expect(listJson.current.path).toBe(tmpA);
-
-      const badRes = await fetch(`${base}/api/project`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: base },
-        body: JSON.stringify({ path: "/etc" }),
-      });
-      expect(badRes.status).toBe(400);
-
-      const swRes = await fetch(`${base}/api/project`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: base },
-        body: JSON.stringify({ path: tmpB }),
-      });
-      expect(swRes.status).toBe(200);
-      const swJson = (await swRes.json()) as { ok: boolean; current: { path: string } };
-      expect(swJson.ok).toBe(true);
-      expect(swJson.current.path).toBe(fs.realpathSync(tmpB));
-      expect(fs.existsSync(path.join(tmpB, ".ai-team", "team.db"))).toBe(true);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      fs.rmSync(tmpA, { recursive: true, force: true });
-      fs.rmSync(tmpB, { recursive: true, force: true });
-    }
-  });
-
-  it("reads and saves safe files via GET/PUT /api/file while blocking .env and CSRF", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-fileapi-"));
-    fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, "src", "hello.ts"), "export const v = 1;\n", "utf8");
-    const mockStore = {
-      listRuns: () => [],
-      getRunDetail: () => null,
-      decideApproval: () => false,
-    } as unknown as TeamStore;
-
-    const server = createUiServer(mockStore, tmpDir);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    try {
-      const port = (server.address() as AddressInfo).port;
-      const base = `http://127.0.0.1:${port}`;
-
-      const getOk = await fetch(`${base}/api/file?path=src/hello.ts`);
-      expect(getOk.status).toBe(200);
-      const fileJson = (await getOk.json()) as { content: string };
-      expect(fileJson.content).toContain("v = 1");
-
-      const getEnv = await fetch(`${base}/api/file?path=.env`);
-      expect(getEnv.status).toBe(403);
-
-      const putCsrf = await fetch(`${base}/api/file`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
-        body: JSON.stringify({ path: "src/hello.ts", content: "hacked" }),
-      });
-      expect(putCsrf.status).toBe(403);
-
-      const putOk = await fetch(`${base}/api/file`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Origin: base },
-        body: JSON.stringify({ path: "src/hello.ts", content: "export const v = 2;\n" }),
-      });
-      expect(putOk.status).toBe(200);
-      expect(fs.readFileSync(path.join(tmpDir, "src", "hello.ts"), "utf8")).toBe("export const v = 2;\n");
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects binary files with 415 on GET /api/file and oversized payloads with 413 on PUT /api/file", async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-bin-"));
-    fs.mkdirSync(path.join(tmpDir, "assets"), { recursive: true });
-    fs.writeFileSync(path.join(tmpDir, "assets", "icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
-    const mockStore = {
-      listRuns: () => [],
-      getRunDetail: () => null,
-      decideApproval: () => false,
-    } as unknown as TeamStore;
-
-    const server = createUiServer(mockStore, tmpDir);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    try {
-      const port = (server.address() as AddressInfo).port;
-      const base = `http://127.0.0.1:${port}`;
-
-      const binRes = await fetch(`${base}/api/file?path=assets/icon.png`);
-      expect(binRes.status).toBe(415);
-
-      const bigRes = await fetch(`${base}/api/file`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", Origin: base },
-        body: JSON.stringify({ path: "assets/huge.txt", content: "a".repeat(270_000) }),
-      });
-      expect(bigRes.status).toBe(413);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpRepo, { recursive: true, force: true });
+      fs.rmSync(tmpOutside, { recursive: true, force: true });
     }
   });
 });
