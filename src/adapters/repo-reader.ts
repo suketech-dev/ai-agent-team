@@ -1,17 +1,36 @@
 import fs from "node:fs";
 import path from "node:path";
+
+export interface SelectedFileContent {
+  relativePath: string;
+  content: string;
+  bytes: number;
+}
+
+export interface SelectedFilesResult {
+  included: SelectedFileContent[];
+  skipped: Array<{ path: string; reason: string }>;
+}
+
 export function isPathDenied(rel: string, patterns: string[]): boolean {
   const n = rel.replace(/\\/g, "/");
   const segs = n.split("/");
   const base = segs[segs.length - 1] ?? "";
   return patterns.some((p) =>
-    p.endsWith("/") ? segs.includes(p.slice(0, -1)) :
-    p.startsWith("*.") ? base.toLowerCase().endsWith(p.slice(1).toLowerCase()) :
-    p.endsWith("*") ? base.toLowerCase().startsWith(p.slice(0, -1).toLowerCase()) :
-    base === p || n === p
+    p.endsWith("/")
+      ? segs.includes(p.slice(0, -1))
+      : p.startsWith("*.")
+        ? base.toLowerCase().endsWith(p.slice(1).toLowerCase())
+        : p.endsWith("*")
+          ? base.toLowerCase().startsWith(p.slice(0, -1).toLowerCase())
+          : base === p || n === p
   );
 }
-export function readRepoSnapshot(root: string, opts: { maxFileBytes: number; maxTotalBytes: number; denyPatterns: string[] }) {
+
+export function readRepoSnapshot(
+  root: string,
+  opts: { maxFileBytes: number; maxTotalBytes: number; denyPatterns: string[] }
+): Array<{ relativePath: string; bytes: number }> {
   const out: Array<{ relativePath: string; bytes: number }> = [];
   let total = 0;
   const walk = (dir: string) => {
@@ -33,4 +52,49 @@ export function readRepoSnapshot(root: string, opts: { maxFileBytes: number; max
   };
   if (fs.existsSync(root)) walk(root);
   return out;
+}
+
+export function readSelectedFiles(
+  repoRoot: string,
+  requestedPaths: string[],
+  opts: { maxFileBytes: number; maxTotalBytes: number; denyPatterns: string[] }
+): SelectedFilesResult {
+  const resolvedRoot = path.resolve(repoRoot);
+  const included: SelectedFileContent[] = [];
+  const skipped: Array<{ path: string; reason: string }> = [];
+  let totalBytes = 0;
+
+  for (const raw of requestedPaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const abs = path.resolve(resolvedRoot, trimmed);
+    const rel = path.relative(resolvedRoot, abs).replace(/\\/g, "/");
+
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      skipped.push({ path: trimmed, reason: "outside_repo" });
+      continue;
+    }
+    if (isPathDenied(rel, opts.denyPatterns)) {
+      skipped.push({ path: rel, reason: "denied_by_policy" });
+      continue;
+    }
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      skipped.push({ path: rel, reason: "not_found" });
+      continue;
+    }
+    const stat = fs.statSync(abs);
+    if (stat.size > opts.maxFileBytes || totalBytes + stat.size > opts.maxTotalBytes) {
+      skipped.push({ path: rel, reason: "size_limit_exceeded" });
+      continue;
+    }
+    const buf = fs.readFileSync(abs);
+    if (buf.includes(0)) {
+      skipped.push({ path: rel, reason: "binary_file" });
+      continue;
+    }
+    included.push({ relativePath: rel, content: buf.toString("utf8"), bytes: stat.size });
+    totalBytes += stat.size;
+  }
+
+  return { included, skipped };
 }

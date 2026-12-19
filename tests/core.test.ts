@@ -272,3 +272,79 @@ describe("7. Free-tier rate limit error classifier", () => {
     expect(isRateLimitOrTransient(new Error("InvalidArgument: 400 schema too complex"))).toBe(false);
   });
 });
+
+describe("8. Phase 2A: Extension squads (design/data), presets & focus files", () => {
+  it("routes presets accurately across fullstack, data, and review sequences", async () => {
+    await withTempWorkspace((tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      try {
+        const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+        expect(engine.getNextSquadInPreset("fullstack", "product")).toBe("design");
+        expect(engine.getNextSquadInPreset("fullstack", "design")).toBe("engineering");
+        expect(engine.getNextSquadInPreset("data", "product")).toBe("data");
+        expect(engine.getNextSquadInPreset("review", "orchestrator")).toBe("engineering");
+        expect(engine.getNextSquadInPreset("review", "qa")).toBe("done");
+      } finally {
+        store.close();
+      }
+    });
+  });
+
+  it("blocks secrets and path traversal in readSelectedFiles while including allowed files", async () => {
+    const { readSelectedFiles } = await import("../src/adapters/repo-reader.js");
+    await withTempWorkspace((tmp) => {
+      fs.writeFileSync(path.join(tmp, ".env"), "SECRET=123", "utf8");
+      const { squads } = loadConfigs(process.cwd());
+      const res = readSelectedFiles(tmp, ["README.md", ".env", "../etc/passwd"], squads.security);
+      expect(res.included.map((f) => f.relativePath)).toEqual(["README.md"]);
+      expect(res.skipped).toEqual([
+        { path: ".env", reason: "denied_by_policy" },
+        { path: "../etc/passwd", reason: "outside_repo" },
+      ]);
+    });
+  });
+
+  it("injects allowlisted focusFiles into prompt and runs review preset end-to-end", async () => {
+    await withTempWorkspace(async (tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      try {
+        const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+        const run = store.createRun(tmp, "Review README", "free", "orchestrator", "review", ["README.md"]);
+        const seenSquads: string[] = [];
+        let sawReadmeContent = false;
+        const mockAdapter: ModelAdapter = {
+          async generateHandoff(req) {
+            seenSquads.push(req.squad);
+            if (req.prompt.includes("# Test Repo")) sawReadmeContent = true;
+            const next = engine.getNextSquadInPreset("review", req.squad);
+            return {
+              rawText: JSON.stringify({
+                schemaVersion: "1",
+                taskId: req.runId,
+                squad: req.squad,
+                status: "completed",
+                summary: `${req.squad} reviewed`,
+                artifacts: [],
+                assumptions: [],
+                blockers: [],
+                nextSquad: next,
+              }),
+              inputTokens: 50,
+              outputTokens: 25,
+              modelUsed: req.model,
+              durationMs: 5,
+            };
+          },
+        };
+        await engine.runAutomatic(run.id, mockAdapter);
+        expect(seenSquads).toEqual(["orchestrator", "engineering", "qa"]);
+        expect(sawReadmeContent).toBe(true);
+        expect(store.getRun(run.id)?.status).toBe("completed");
+      } finally {
+        store.close();
+      }
+    });
+  });
+});

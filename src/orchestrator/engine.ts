@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { ModelsConfig, SquadsConfig } from "../config.js";
-import { parseHandoffJson, type Handoff, type SquadId } from "../contracts/handoff.js";
-import { readRepoSnapshot } from "../adapters/repo-reader.js";
+import { parseHandoffJson, type Handoff, type NextSquad, type SquadId } from "../contracts/handoff.js";
+import { readRepoSnapshot, readSelectedFiles } from "../adapters/repo-reader.js";
 import { writeManualPack } from "../adapters/manual-relay.js";
 import type { ModelAdapter } from "../adapters/types.js";
 import type { TeamStore } from "../store/db.js";
@@ -16,9 +16,20 @@ export class OrchestratorEngine {
     private readonly store: TeamStore
   ) {}
 
+  getNextSquadInPreset(preset: string, currentSquad: SquadId): NextSquad {
+    const seq = this.squadsConfig.presets[preset] ?? this.squadsConfig.presets.core ?? this.squadsConfig.activeSquads;
+    const idx = seq.indexOf(currentSquad);
+    if (idx >= 0 && idx + 1 < seq.length) {
+      return seq[idx + 1] as NextSquad;
+    }
+    return "done";
+  }
+
   buildSquadPrompt(params: {
     runId: string;
     squad: SquadId;
+    preset: string;
+    focusFiles: string[];
     goal: string;
     targetRepo: string;
     previousHandoff: Handoff | null;
@@ -26,33 +37,60 @@ export class OrchestratorEngine {
     const def = this.squadsConfig.squads[params.squad];
     const skillPath = path.join(this.rootDir, def.skillFile);
     const skillText = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, "utf8") : "";
+    const expectedNext = this.getNextSquadInPreset(params.preset, params.squad);
 
     const files = readRepoSnapshot(params.targetRepo, this.squadsConfig.security);
     const fileIndex = files.map((f) => `- ${f.relativePath} (${f.bytes} bytes)`).join("\n");
 
+    const selected = readSelectedFiles(params.targetRepo, params.focusFiles, this.squadsConfig.security);
+    const focusBlock =
+      selected.included.length > 0
+        ? selected.included
+            .map((f) => `### File: ${f.relativePath}\n\`\`\`\n${f.content}\n\`\`\``)
+            .join("\n\n")
+        : "";
+
     const systemInstruction = [
       `You are the ${def.role} (${params.squad}).`,
+      `Workflow preset: "${params.preset}".`,
       `Respond strictly with valid JSON matching Handoff schema v1.`,
-      `Default nextSquad if completed: "${def.nextDefault}".`,
+      `Default nextSquad if completed: "${expectedNext}".`,
       skillText,
     ].join("\n\n");
 
-    const prompt = [
+    const promptParts = [
       `Run ID: ${params.runId}`,
       `Goal: ${params.goal}`,
       `Target Repo Files (allowlisted snapshot):\n${fileIndex || "(empty or no allowlisted files)"}`,
+    ];
+    if (focusBlock) {
+      promptParts.push(`Focused File Contents (allowlisted):\n${focusBlock}`);
+    }
+    promptParts.push(
       params.previousHandoff
         ? `Previous Handoff JSON:\n${JSON.stringify(params.previousHandoff, null, 2)}`
-        : "Previous Handoff: none (first step).",
-      `Return ONLY the Handoff JSON object with taskId="${params.runId}", squad="${params.squad}", schemaVersion="1".`,
-    ].join("\n\n");
+        : "Previous Handoff: none (first step)."
+    );
+    promptParts.push(
+      `Return ONLY the Handoff JSON object with taskId="${params.runId}", squad="${params.squad}", schemaVersion="1".`
+    );
+    const prompt = promptParts.join("\n\n");
 
     const cacheHash = crypto
       .createHash("sha256")
-      .update(`${params.squad}|${this.modelsConfig.routes[params.squad].primary}|${systemInstruction}|${prompt}`)
+      .update(`${params.squad}|${params.preset}|${this.modelsConfig.routes[params.squad].primary}|${systemInstruction}|${prompt}`)
       .digest("hex");
 
     return { systemInstruction, prompt, cacheHash };
+  }
+
+  private parseFocusFiles(raw: string): string[] {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
   }
 
   packCurrentStep(runId: string): string {
@@ -63,6 +101,8 @@ export class OrchestratorEngine {
     const built = this.buildSquadPrompt({
       runId,
       squad,
+      preset: run.preset,
+      focusFiles: this.parseFocusFiles(run.focus_files),
       goal: run.goal,
       targetRepo: run.target_repo,
       previousHandoff: prev,
@@ -103,6 +143,7 @@ export class OrchestratorEngine {
 
     let currentSquad: SquadId | null = run.current_squad ?? "orchestrator";
     let previousHandoff: Handoff | null = this.store.getLatestHandoff(runId);
+    const focusFiles = this.parseFocusFiles(run.focus_files);
 
     while (currentSquad) {
       const activeSquad: SquadId = currentSquad;
@@ -110,6 +151,8 @@ export class OrchestratorEngine {
       const built = this.buildSquadPrompt({
         runId,
         squad: activeSquad,
+        preset: run.preset,
+        focusFiles,
         goal: run.goal,
         targetRepo: run.target_repo,
         previousHandoff,

@@ -3,9 +3,10 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
+import type { Handoff, SquadId } from "../contracts/handoff.js";
+
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-import type { Handoff, SquadId } from "../contracts/handoff.js";
 
 export type RunMode = "free" | "manual";
 
@@ -14,6 +15,8 @@ export interface RunRow {
   target_repo: string;
   goal: string;
   mode: RunMode;
+  preset: string;
+  focus_files: string;
   status: string;
   current_squad: SquadId | null;
   created_at: string;
@@ -56,6 +59,8 @@ export class TeamStore {
         target_repo TEXT NOT NULL,
         goal TEXT NOT NULL,
         mode TEXT NOT NULL,
+        preset TEXT NOT NULL DEFAULT 'core',
+        focus_files TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL,
         current_squad TEXT,
         created_at TEXT NOT NULL,
@@ -97,6 +102,8 @@ export class TeamStore {
       );
     `);
 
+    this.ensureColumn("runs", "preset", "TEXT NOT NULL DEFAULT 'core'");
+    this.ensureColumn("runs", "focus_files", "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn("steps", "input_tokens", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("steps", "output_tokens", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("steps", "retry_count", "INTEGER NOT NULL DEFAULT 0");
@@ -110,15 +117,22 @@ export class TeamStore {
     `);
   }
 
-  createRun(targetRepo: string, goal: string, mode: RunMode, initialSquad: SquadId = "orchestrator"): RunRow {
+  createRun(
+    targetRepo: string,
+    goal: string,
+    mode: RunMode,
+    initialSquad: SquadId = "orchestrator",
+    preset = "core",
+    focusFiles: string[] = []
+  ): RunRow {
     const id = `run_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`;
     const now = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO runs (id, target_repo, goal, mode, status, current_squad, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`
+        `INSERT INTO runs (id, target_repo, goal, mode, preset, focus_files, status, current_squad, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`
       )
-      .run(id, path.resolve(targetRepo), goal, mode, initialSquad, now, now);
+      .run(id, path.resolve(targetRepo), goal, mode, preset, JSON.stringify(focusFiles), initialSquad, now, now);
     return this.getRun(id)!;
   }
 

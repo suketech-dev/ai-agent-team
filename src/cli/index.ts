@@ -2,11 +2,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 import { loadConfigs } from "../config.js";
 import { GeminiFreeAdapter } from "../adapters/gemini-free.js";
 import { OrchestratorEngine } from "../orchestrator/engine.js";
 import { TeamStore, type RunMode } from "../store/db.js";
+
+const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 function parseArgs(argv: string[]): { cmd: string; positional: string[]; flags: Record<string, string> } {
   const cmd = argv[0] ?? "help";
@@ -58,10 +59,19 @@ async function main(): Promise<void> {
     switch (cmd) {
       case "run": {
         const goal = positional.join(" ").trim();
-        if (!goal) throw new Error('Usage: npm run dev -- run "<goal>" --repo <path> --mode <free|manual>');
+        if (!goal) {
+          throw new Error('Usage: team run "<goal>" [--preset core|fullstack|data|review] [--files a.ts,b.ts] [--mode free|manual]');
+        }
         const mode = (flags.mode ?? models.defaultMode) as RunMode;
-        const run = store.createRun(targetRepo, goal, mode, "orchestrator");
-        console.log(`Created ${run.id} (mode=${mode})`);
+        const preset = flags.preset ?? "core";
+        const presetSeq = squads.presets[preset];
+        if (!presetSeq) {
+          throw new Error(`Unknown preset "${preset}". Available: ${Object.keys(squads.presets).join(", ")}`);
+        }
+        const focusFiles = flags.files ? flags.files.split(",").map((s) => s.trim()).filter(Boolean) : [];
+        const initialSquad = presetSeq[0] ?? "orchestrator";
+        const run = store.createRun(targetRepo, goal, mode, initialSquad, preset, focusFiles);
+        console.log(`Created ${run.id} (mode=${mode}, preset=${preset}, files=${focusFiles.length})`);
         if (mode === "manual") {
           const packPath = engine.packCurrentStep(run.id);
           console.log(`Pack: ${packPath}`);
@@ -71,13 +81,13 @@ async function main(): Promise<void> {
             baseBackoffMs: models.baseBackoffMs,
           });
           await engine.runAutomatic(run.id, adapter);
-          console.log(`Finished ${run.id}. Check: npm run dev -- status ${run.id} --repo "${targetRepo}"`);
+          console.log(`Finished ${run.id}. Check: team status ${run.id}`);
         }
         break;
       }
       case "resume": {
         const runId = positional[0];
-        if (!runId) throw new Error("Usage: npm run dev -- resume <runId> --repo <path>");
+        if (!runId) throw new Error("Usage: team resume <runId>");
         const adapter = new GeminiFreeAdapter({
           maxBackoffRetries: models.maxBackoffRetries,
           baseBackoffMs: models.baseBackoffMs,
@@ -88,7 +98,7 @@ async function main(): Promise<void> {
       }
       case "pack": {
         const runId = positional[0];
-        if (!runId) throw new Error("Usage: npm run dev -- pack <runId> --repo <path>");
+        if (!runId) throw new Error("Usage: team pack <runId>");
         const packPath = engine.packCurrentStep(runId);
         console.log(`Pack written: ${packPath}`);
         break;
@@ -96,7 +106,7 @@ async function main(): Promise<void> {
       case "import": {
         const runId = positional[0];
         const file = flags.file;
-        if (!runId || !file) throw new Error("Usage: npm run dev -- import <runId> --file <response.json> --repo <path>");
+        if (!runId || !file) throw new Error("Usage: team import <runId> --file <response.json>");
         const raw = fs.readFileSync(path.resolve(file), "utf8");
         const handoff = engine.importManualResponse(runId, raw);
         console.log(`Imported ${handoff.squad} -> status=${handoff.status}, next=${handoff.nextSquad}`);
@@ -121,7 +131,7 @@ async function main(): Promise<void> {
         const runId = positional[0];
         const decision = flags.decision as "approved" | "rejected" | undefined;
         if (!runId || (decision !== "approved" && decision !== "rejected")) {
-          throw new Error("Usage: npm run dev -- approve <runId> --decision <approved|rejected> [--note text] --repo <path>");
+          throw new Error("Usage: team approve <runId> --decision <approved|rejected> [--note text]");
         }
         const ok = store.decideApproval(runId, decision, flags.note);
         console.log(ok ? `Approval updated: ${decision}` : "No pending approval found for this run.");
@@ -132,6 +142,7 @@ async function main(): Promise<void> {
         console.table(
           store.listRuns(limit).map((r) => ({
             id: r.id,
+            preset: r.preset,
             mode: r.mode,
             status: r.status,
             squad: r.current_squad,

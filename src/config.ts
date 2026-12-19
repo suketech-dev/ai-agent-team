@@ -20,9 +20,12 @@ const RouteDefSchema = z.object({
 export const SquadsConfigSchema = z.object({
   version: z.string(),
   activeSquads: z.array(SquadIdSchema),
+  presets: z.record(z.string(), z.array(SquadIdSchema).min(1)),
   squads: z.object({
     orchestrator: SquadDefSchema,
     product: SquadDefSchema,
+    design: SquadDefSchema,
+    data: SquadDefSchema,
     engineering: SquadDefSchema,
     qa: SquadDefSchema,
   }),
@@ -43,6 +46,8 @@ export const ModelsConfigSchema = z.object({
   routes: z.object({
     orchestrator: RouteDefSchema,
     product: RouteDefSchema,
+    design: RouteDefSchema,
+    data: RouteDefSchema,
     engineering: RouteDefSchema,
     qa: RouteDefSchema,
   }),

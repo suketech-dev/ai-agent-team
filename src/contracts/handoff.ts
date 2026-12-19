@@ -1,9 +1,17 @@
 import { z } from "zod";
 
-export const SquadIdSchema = z.enum(["orchestrator", "product", "engineering", "qa"]);
+export const SquadIdSchema = z.enum(["orchestrator", "product", "design", "data", "engineering", "qa"]);
 export type SquadId = z.infer<typeof SquadIdSchema>;
 
-export const ArtifactKindSchema = z.enum(["spec", "adr", "review", "test_plan", "patch_plan"]);
+export const ArtifactKindSchema = z.enum([
+  "spec",
+  "design_spec",
+  "data_report",
+  "adr",
+  "review",
+  "test_plan",
+  "patch_plan",
+]);
 export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;
 
 export const HandoffStatusSchema = z.enum([
@@ -14,7 +22,15 @@ export const HandoffStatusSchema = z.enum([
 ]);
 export type HandoffStatus = z.infer<typeof HandoffStatusSchema>;
 
-export const NextSquadSchema = z.enum(["product", "engineering", "qa", "human", "done"]);
+export const NextSquadSchema = z.enum([
+  "product",
+  "design",
+  "data",
+  "engineering",
+  "qa",
+  "human",
+  "done",
+]);
 export type NextSquad = z.infer<typeof NextSquadSchema>;
 
 export const HandoffSchema = z
@@ -57,7 +73,7 @@ export const HandoffJsonSchema: Record<string, unknown> = {
   properties: {
     schemaVersion: { type: "string", enum: ["1"] },
     taskId: { type: "string" },
-    squad: { type: "string", enum: ["orchestrator", "product", "engineering", "qa"] },
+    squad: { type: "string", enum: ["orchestrator", "product", "design", "data", "engineering", "qa"] },
     status: { type: "string", enum: ["completed", "needs_revision", "blocked", "awaiting_approval"] },
     summary: { type: "string" },
     artifacts: {
@@ -68,13 +84,16 @@ export const HandoffJsonSchema: Record<string, unknown> = {
         required: ["path", "kind"],
         properties: {
           path: { type: "string" },
-          kind: { type: "string", enum: ["spec", "adr", "review", "test_plan", "patch_plan"] },
+          kind: {
+            type: "string",
+            enum: ["spec", "design_spec", "data_report", "adr", "review", "test_plan", "patch_plan"],
+          },
         },
       },
     },
     assumptions: { type: "array", items: { type: "string" } },
     blockers: { type: "array", items: { type: "string" } },
-    nextSquad: { type: "string", enum: ["product", "engineering", "qa", "human", "done"] },
+    nextSquad: { type: "string", enum: ["product", "design", "data", "engineering", "qa", "human", "done"] },
   },
 };
 
