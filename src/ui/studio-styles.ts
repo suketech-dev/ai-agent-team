@@ -824,4 +824,111 @@ export const STUDIO_STYLES = `
     }
     .ie-footer.show { display: flex; }
 
+    .pane-resizer {
+      width: 4px;
+      cursor: col-resize;
+      background: transparent;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 6;
+      transition: background 120ms ease;
+    }
+    .pane-resizer:hover, .pane-resizer.dragging, .pane-resizer:focus-visible {
+      background: var(--accent);
+      outline: none;
+    }
+    body.is-resizing {
+      cursor: col-resize !important;
+      user-select: none !important;
+    }
+
+    .pane-title-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pane-icon-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface-2);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pane-icon-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .tree-row-actions {
+      margin-left: auto;
+      display: none;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .tree-list [data-path]:hover .tree-row-actions,
+    .tree-list [data-file]:hover .tree-row-actions,
+    .tree-list [data-path]:focus-within .tree-row-actions,
+    .tree-list [data-file]:focus-within .tree-row-actions {
+      display: inline-flex;
+    }
+    .tree-act-btn {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      font-size: 11px;
+      line-height: 18px;
+      text-align: center;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .tree-act-btn:hover {
+      background: var(--bg-surface-2);
+      color: var(--text);
+    }
+    .tree-act-btn.del:hover {
+      color: #f87171;
+    }
+
+    .statusbar {
+      height: 24px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 12px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border);
+      font-size: 11.5px;
+      color: var(--muted);
+      gap: 12px;
+      user-select: none;
+    }
+    .sb-left, .sb-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .sb-item {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .sb-branch {
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .sb-lang {
+      font-weight: 600;
+      color: var(--text);
+    }
+
 `;

@@ -23,6 +23,8 @@ import {
   extractRunPatches,
   isAllowedLocalOrigin,
   readBody,
+  CreateFileBodySchema,
+  RenameFileBodySchema,
   SaveFileBodySchema,
   sendHtml,
   sendJson,
@@ -47,7 +49,7 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
-    if ((req.method === "POST" || req.method === "PUT") && !isAllowedLocalOrigin(req.headers.origin)) {
+    if ((req.method === "POST" || req.method === "PUT" || req.method === "PATCH" || req.method === "DELETE") && !isAllowedLocalOrigin(req.headers.origin)) {
       sendJson(res, 403, { error: "Forbidden cross-origin request" });
       return;
     }
@@ -153,6 +155,122 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
         fs.mkdirSync(path.dirname(safe.absPath), { recursive: true });
         fs.writeFileSync(safe.absPath, parsed.data.content, "utf8");
         sendJson(res, 200, { ok: true, path: safe.relPosix, bytes });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/workspace/status") {
+        let branch: string | null = null;
+        try {
+          const gitPath = path.join(workspace.repo, ".git");
+          if (fs.existsSync(gitPath)) {
+            let headPath = path.join(gitPath, "HEAD");
+            if (fs.statSync(gitPath).isFile()) {
+              const ptr = fs.readFileSync(gitPath, "utf8").trim();
+              const m = ptr.match(/^gitdir:\s*(.+)$/i);
+              if (m?.[1]) headPath = path.resolve(workspace.repo, m[1].trim(), "HEAD");
+            }
+            if (fs.existsSync(headPath)) {
+              const head = fs.readFileSync(headPath, "utf8").trim();
+              if (head.startsWith("ref: refs/heads/")) {
+                branch = head.slice("ref: refs/heads/".length).trim() || null;
+              } else if (head) {
+                branch = head.slice(0, 7);
+              }
+            }
+          }
+        } catch {
+          branch = null;
+        }
+        sendJson(res, 200, { repo: workspace.repo, branch });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/file") {
+        const raw = await readBody(req, 320 * 1024);
+        const parsed = CreateFileBodySchema.safeParse(JSON.parse(raw || "{}"));
+        if (!parsed.success) {
+          sendJson(res, 400, { error: "Invalid create file payload" });
+          return;
+        }
+        const safe = resolveSafeWritePath(workspace.repo, parsed.data.path);
+        if (!safe.ok) {
+          sendJson(res, 403, { error: safe.error });
+          return;
+        }
+        const bytes = Buffer.byteLength(parsed.data.content, "utf8");
+        if (bytes > 262144) {
+          sendJson(res, 413, { error: "ขนาดไฟล์เกินขีดจำกัด 256 KB" });
+          return;
+        }
+        if (fs.existsSync(safe.absPath)) {
+          sendJson(res, 409, { error: "มีไฟล์นี้อยู่แล้วในโปรเจกต์" });
+          return;
+        }
+        fs.mkdirSync(path.dirname(safe.absPath), { recursive: true });
+        fs.writeFileSync(safe.absPath, parsed.data.content, { encoding: "utf8", flag: "wx" });
+        sendJson(res, 201, { ok: true, path: safe.relPosix, bytes });
+        return;
+      }
+
+      if (req.method === "PATCH" && pathname === "/api/file") {
+        const raw = await readBody(req, 16 * 1024);
+        const parsed = RenameFileBodySchema.safeParse(JSON.parse(raw || "{}"));
+        if (!parsed.success) {
+          sendJson(res, 400, { error: "Invalid rename file payload" });
+          return;
+        }
+        const fromSafe = resolveSafeWritePath(workspace.repo, parsed.data.fromPath);
+        if (!fromSafe.ok) {
+          sendJson(res, 403, { error: fromSafe.error });
+          return;
+        }
+        const toSafe = resolveSafeWritePath(workspace.repo, parsed.data.toPath);
+        if (!toSafe.ok) {
+          sendJson(res, 403, { error: toSafe.error });
+          return;
+        }
+        if (fromSafe.relPosix === toSafe.relPosix) {
+          sendJson(res, 400, { error: "ชื่อไฟล์ใหม่ต้องไม่ซ้ำกับชื่อเดิม" });
+          return;
+        }
+        if (!fs.existsSync(fromSafe.absPath) || !fs.lstatSync(fromSafe.absPath).isFile()) {
+          sendJson(res, 404, { error: "ไม่พบไฟล์ต้นทางที่ต้องการเปลี่ยนชื่อ" });
+          return;
+        }
+        if (fs.existsSync(toSafe.absPath)) {
+          sendJson(res, 409, { error: "มีไฟล์ปลายทางชื่อนี้อยู่แล้ว" });
+          return;
+        }
+        fs.mkdirSync(path.dirname(toSafe.absPath), { recursive: true });
+        fs.renameSync(fromSafe.absPath, toSafe.absPath);
+        sendJson(res, 200, { ok: true, fromPath: fromSafe.relPosix, toPath: toSafe.relPosix });
+        return;
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/file") {
+        let reqPath = url.searchParams.get("path") || "";
+        if (!reqPath) {
+          const raw = await readBody(req, 16 * 1024);
+          if (raw) {
+            const parsed = JSON.parse(raw) as { path?: unknown };
+            if (typeof parsed.path === "string") reqPath = parsed.path;
+          }
+        }
+        if (!reqPath.trim()) {
+          sendJson(res, 400, { error: "Missing file path" });
+          return;
+        }
+        const safe = resolveSafeWritePath(workspace.repo, reqPath);
+        if (!safe.ok) {
+          sendJson(res, 403, { error: safe.error });
+          return;
+        }
+        if (!fs.existsSync(safe.absPath) || !fs.lstatSync(safe.absPath).isFile()) {
+          sendJson(res, 404, { error: "ไม่พบไฟล์ที่ต้องการลบ" });
+          return;
+        }
+        fs.unlinkSync(safe.absPath);
+        sendJson(res, 200, { ok: true, path: safe.relPosix });
         return;
       }
 

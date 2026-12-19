@@ -16,6 +16,20 @@ export const SaveFileBodySchema = z
   })
   .strict();
 
+export const CreateFileBodySchema = z
+  .object({
+    path: z.string().trim().min(1).max(300),
+    content: z.string().optional().default(""),
+  })
+  .strict();
+
+export const RenameFileBodySchema = z
+  .object({
+    fromPath: z.string().trim().min(1).max(300),
+    toPath: z.string().trim().min(1).max(300),
+  })
+  .strict();
+
 export const SwitchProjectBodySchema = z
   .object({
     path: z.string().trim().min(1).max(1000),

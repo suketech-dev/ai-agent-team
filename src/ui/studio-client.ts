@@ -1312,10 +1312,278 @@ export function renderStudioClientScript(presetsJson: string): string {
       else if (e.key === "Escape") { e.preventDefault(); closeInlineEdit(); }
     });
 
+    function langDisplayName(filePath) {
+      if (!filePath) return "Plain Text";
+      const low = String(filePath).toLowerCase();
+      if (low.endsWith(".tsx")) return "TypeScript JSX";
+      if (low.endsWith(".ts")) return "TypeScript";
+      if (low.endsWith(".jsx")) return "JavaScript JSX";
+      if (low.endsWith(".js") || low.endsWith(".mjs") || low.endsWith(".cjs")) return "JavaScript";
+      if (low.endsWith(".json")) return "JSON";
+      if (low.endsWith(".css")) return "CSS";
+      if (low.endsWith(".html") || low.endsWith(".htm")) return "HTML";
+      if (low.endsWith(".md") || low.endsWith(".markdown")) return "Markdown";
+      if (low.endsWith(".yml") || low.endsWith(".yaml")) return "YAML";
+      return "Plain Text";
+    }
+
+    async function loadWorkspaceStatus() {
+      const branchEl = document.getElementById("sbBranch");
+      if (!branchEl) return;
+      try {
+        const res = await fetch("/api/workspace/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        branchEl.textContent = "\u2387 " + (data.branch || "no git");
+      } catch {
+        branchEl.textContent = "\u2387 —";
+      }
+    }
+
+    function updateStatusBar() {
+      const fileEl = document.getElementById("sbFile");
+      const cursorEl = document.getElementById("sbCursor");
+      const langEl = document.getElementById("sbLang");
+      if (!fileEl || !cursorEl || !langEl) return;
+      const ed = typeof document.querySelector === "function" ? document.querySelector("#editorBody textarea.code-editor") : null;
+      const activeKey = typeof activeTabKey === "string" ? activeTabKey : "";
+      if (ed && activeKey && !activeKey.startsWith("diff:")) {
+        const pos = typeof ed.selectionStart === "number" ? ed.selectionStart : 0;
+        const before = (ed.value || "").slice(0, pos);
+        const parts = before.split("\\n");
+        const ln = parts.length;
+        const col = parts[parts.length - 1].length + 1;
+        fileEl.textContent = activeKey;
+        cursorEl.textContent = "Ln " + ln + ", Col " + col;
+        langEl.textContent = langDisplayName(activeKey);
+      } else if (activeKey && activeKey.startsWith("diff:")) {
+        fileEl.textContent = "Diff Preview";
+        cursorEl.textContent = "—";
+        langEl.textContent = "Diff";
+      } else {
+        fileEl.textContent = "พร้อมใช้งาน";
+        cursorEl.textContent = "Ln 1, Col 1";
+        langEl.textContent = "Plain Text";
+      }
+    }
+
+    function initPaneResizers() {
+      if (typeof document.querySelector !== "function") return;
+      const explorer = document.querySelector(".explorer");
+      const aiPane = document.querySelector(".ai-pane");
+      const leftResizer = document.getElementById("leftResizer");
+      const rightResizer = document.getElementById("rightResizer");
+      if (!explorer || !aiPane || !leftResizer || !rightResizer) return;
+
+      const clamp = (val, min, max) => Math.max(min, Math.min(max, val));
+      const safeStorageGet = (k) => { try { return typeof localStorage !== "undefined" ? localStorage.getItem(k) : null; } catch { return null; } };
+      const safeStorageSet = (k, v) => { try { if (typeof localStorage !== "undefined") localStorage.setItem(k, String(v)); } catch {} };
+      const safeStorageRemove = (k) => { try { if (typeof localStorage !== "undefined") localStorage.removeItem(k); } catch {} };
+
+      const savedLeft = Number(safeStorageGet("aat_pane_left"));
+      if (savedLeft >= 180 && savedLeft <= 420) explorer.style.width = savedLeft + "px";
+      const savedRight = Number(safeStorageGet("aat_pane_right"));
+      if (savedRight >= 280 && savedRight <= 560) aiPane.style.width = savedRight + "px";
+
+      function bindResizer(handle, side) {
+        handle.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          handle.classList.add("dragging");
+          document.body.classList.add("is-resizing");
+          const onMove = (ev) => {
+            const winW = window.innerWidth || 1200;
+            if (side === "left") {
+              const otherW = aiPane.getBoundingClientRect().width || 360;
+              const maxW = Math.min(420, Math.max(180, winW - otherW - 320));
+              const nextW = clamp(ev.clientX, 180, maxW);
+              explorer.style.width = nextW + "px";
+              safeStorageSet("aat_pane_left", Math.round(nextW));
+            } else {
+              const otherW = explorer.getBoundingClientRect().width || 240;
+              const maxW = Math.min(560, Math.max(280, winW - otherW - 320));
+              const nextW = clamp(winW - ev.clientX, 280, maxW);
+              aiPane.style.width = nextW + "px";
+              safeStorageSet("aat_pane_right", Math.round(nextW));
+            }
+          };
+          const onUp = () => {
+            handle.classList.remove("dragging");
+            document.body.classList.remove("is-resizing");
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", onUp);
+          };
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", onUp);
+        });
+
+        handle.addEventListener("dblclick", () => {
+          if (side === "left") {
+            explorer.style.width = "";
+            safeStorageRemove("aat_pane_left");
+          } else {
+            aiPane.style.width = "";
+            safeStorageRemove("aat_pane_right");
+          }
+        });
+
+        handle.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          const delta = e.key === "ArrowRight" ? 16 : -16;
+          if (side === "left") {
+            const cur = explorer.getBoundingClientRect().width || 240;
+            const nextW = clamp(cur + delta, 180, 420);
+            explorer.style.width = nextW + "px";
+            safeStorageSet("aat_pane_left", Math.round(nextW));
+          } else {
+            const cur = aiPane.getBoundingClientRect().width || 360;
+            const nextW = clamp(cur - delta, 280, 560);
+            aiPane.style.width = nextW + "px";
+            safeStorageSet("aat_pane_right", Math.round(nextW));
+          }
+        });
+      }
+
+      bindResizer(leftResizer, "left");
+      bindResizer(rightResizer, "right");
+    }
+
+    async function createNewFile() {
+      const relPath = window.prompt("ตั้งชื่อไฟล์ใหม่ (เช่น src/utils/helper.ts):", "");
+      if (!relPath || !relPath.trim()) return;
+      try {
+        const res = await fetch("/api/file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: relPath.trim(), content: "" }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          window.alert(data.error || "สร้างไฟล์ไม่สำเร็จ");
+          return;
+        }
+        await loadProjectFiles();
+        await openFileTab(data.path);
+      } catch {
+        window.alert("เกิดข้อผิดพลาดระหว่างสร้างไฟล์");
+      }
+    }
+
+    async function renameProjectFile(oldPath) {
+      const nextPath = window.prompt("เปลี่ยนชื่อหรือย้ายไฟล์:", oldPath);
+      if (!nextPath || !nextPath.trim() || nextPath.trim() === oldPath) return;
+      try {
+        const res = await fetch("/api/file", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fromPath: oldPath, toPath: nextPath.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          window.alert(data.error || "เปลี่ยนชื่อไฟล์ไม่สำเร็จ");
+          return;
+        }
+        const wasOpen = openTabs.some((t) => t.key === oldPath);
+        if (wasOpen) closeTab(oldPath);
+        await loadProjectFiles();
+        if (wasOpen) await openFileTab(data.toPath);
+      } catch {
+        window.alert("เกิดข้อผิดพลาดระหว่างเปลี่ยนชื่อไฟล์");
+      }
+    }
+
+    async function deleteProjectFile(targetPath) {
+      if (!window.confirm("ต้องการลบไฟล์ " + targetPath + " ออกจากโปรเจกต์ใช่หรือไม่?")) return;
+      try {
+        const res = await fetch("/api/file?path=" + encodeURIComponent(targetPath), {
+          method: "DELETE",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          window.alert(data.error || "ลบไฟล์ไม่สำเร็จ");
+          return;
+        }
+        closeTab(targetPath);
+        await loadProjectFiles();
+      } catch {
+        window.alert("เกิดข้อผิดพลาดระหว่างลบไฟล์");
+      }
+    }
+
+    function decorateTreeCrudButtons() {
+      const box = document.getElementById("treeList");
+      if (!box) return;
+      const items = box.querySelectorAll("[data-path], [data-file]");
+      items.forEach((el) => {
+        if (el.querySelector(".tree-row-actions")) return;
+        const fp = el.getAttribute("data-path") || el.getAttribute("data-file");
+        if (!fp) return;
+        const wrap = document.createElement("span");
+        wrap.className = "tree-row-actions";
+
+        const ren = document.createElement("span");
+        ren.className = "tree-act-btn";
+        ren.setAttribute("role", "button");
+        ren.setAttribute("tabindex", "0");
+        ren.setAttribute("title", "เปลี่ยนชื่อไฟล์");
+        ren.textContent = "\u270e";
+        const onRename = (e) => { e.preventDefault(); e.stopPropagation(); renameProjectFile(fp); };
+        ren.addEventListener("click", onRename);
+        ren.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") onRename(e); });
+
+        const del = document.createElement("span");
+        del.className = "tree-act-btn del";
+        del.setAttribute("role", "button");
+        del.setAttribute("tabindex", "0");
+        del.setAttribute("title", "ลบไฟล์");
+        del.textContent = "\u00d7";
+        const onDelete = (e) => { e.preventDefault(); e.stopPropagation(); deleteProjectFile(fp); };
+        del.addEventListener("click", onDelete);
+        del.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") onDelete(e); });
+
+        wrap.appendChild(ren);
+        wrap.appendChild(del);
+        el.appendChild(wrap);
+      });
+    }
+
+    const _origRenderFileTreeC2 = renderFileTree;
+    renderFileTree = function () {
+      _origRenderFileTreeC2();
+      decorateTreeCrudButtons();
+    };
+    const _origRenderEditorC2 = renderEditor;
+    renderEditor = function () {
+      _origRenderEditorC2();
+      updateStatusBar();
+    };
+    const _origSwitchProjectC2 = switchProject;
+    switchProject = async function (nextPath) {
+      await _origSwitchProjectC2(nextPath);
+      loadWorkspaceStatus();
+    };
+
+    const newFileBtnEl = document.getElementById("newFileBtn");
+    if (newFileBtnEl) newFileBtnEl.onclick = createNewFile;
+
+    if (typeof document.addEventListener === "function") document.addEventListener("selectionchange", () => {
+      if (document.activeElement && document.activeElement.classList && document.activeElement.classList.contains("code-editor")) {
+        updateStatusBar();
+      }
+    });
+    if (typeof document.addEventListener === "function") document.addEventListener("keyup", (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains("code-editor")) updateStatusBar();
+    });
+    if (typeof document.addEventListener === "function") document.addEventListener("click", (e) => {
+      if (e.target && e.target.classList && e.target.classList.contains("code-editor")) updateStatusBar();
+    });
+
+    initPaneResizers();
     renderFileChips();
     renderEditor();
     renderAiEmpty();
     loadProjectFiles();
     loadVerifyScripts();
+    loadWorkspaceStatus();
   `;
 }

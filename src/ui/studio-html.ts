@@ -44,10 +44,14 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
     <aside class="explorer" aria-label="File Explorer">
       <div class="pane-title">
         <span>Explorer</span>
-        <span id="fileCountLabel" style="font-weight:500;"></span>
+        <div class="pane-title-actions">
+          <span id="fileCountLabel" style="font-weight:500;"></span>
+          <button type="button" class="pane-icon-btn" id="newFileBtn" title="สร้างไฟล์ใหม่" aria-label="สร้างไฟล์ใหม่">+</button>
+        </div>
       </div>
       <div class="tree-list" id="treeList"></div>
     </aside>
+    <div class="pane-resizer" id="leftResizer" role="separator" aria-orientation="vertical" aria-label="ปรับขนาดแถบ Explorer" tabindex="0" title="ลากเพื่อปรับขนาด (ดับเบิลคลิกเพื่อรีเซ็ต)"></div>
 
     <main class="editor-pane" aria-label="Code Editor">
       <div class="tab-bar">
@@ -99,6 +103,7 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
         <pre class="term-output" id="verifyOutput">กด Typecheck, Test หรือ Build เพื่อตรวจโปรเจกต์ปัจจุบัน</pre>
       </section>
     </main>
+    <div class="pane-resizer" id="rightResizer" role="separator" aria-orientation="vertical" aria-label="ปรับขนาดแถบ AI" tabindex="0" title="ลากเพื่อปรับขนาด (ดับเบิลคลิกเพื่อรีเซ็ต)"></div>
 
     <aside class="ai-pane" aria-label="AI Composer">
       <div class="ai-header">
@@ -128,6 +133,18 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
       </div>
     </aside>
   </div>
+
+  <footer class="statusbar" id="statusBar" aria-label="IDE Status Bar">
+    <div class="sb-left">
+      <span class="sb-item sb-branch" id="sbBranch" title="Git Branch">&#x2387; —</span>
+      <span class="sb-item sb-file" id="sbFile">พร้อมใช้งาน</span>
+    </div>
+    <div class="sb-right">
+      <span class="sb-item" id="sbCursor">Ln 1, Col 1</span>
+      <span class="sb-item" id="sbEncoding">UTF-8</span>
+      <span class="sb-item sb-lang" id="sbLang">Plain Text</span>
+    </div>
+  </footer>
 
   <div class="modal-backdrop" id="projectModal" role="dialog" aria-modal="true" aria-label="เปิดหรือสลับโปรเจกต์">
     <div class="modal-card">

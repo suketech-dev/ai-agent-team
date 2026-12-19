@@ -425,4 +425,110 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  it("supports File Explorer CRUD (POST/PATCH/DELETE /api/file) with CSRF, duplicate, and denylist guards", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-team-crud-"));
+    const store = {} as unknown as TeamStore;
+    const server = createUiServer(store, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const createRes = await fetch(`${base}/api/file`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ path: "src/helper.ts", content: "export const n = 1;\n" }),
+      });
+      expect(createRes.status).toBe(201);
+      expect(fs.existsSync(path.join(tmpDir, "src/helper.ts"))).toBe(true);
+
+      const dupRes = await fetch(`${base}/api/file`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ path: "src/helper.ts", content: "" }),
+      });
+      expect(dupRes.status).toBe(409);
+
+      const denyCreate = await fetch(`${base}/api/file`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ path: ".env.local", content: "SECRET=1" }),
+      });
+      expect(denyCreate.status).toBe(403);
+
+      const csrfRename = await fetch(`${base}/api/file`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+        body: JSON.stringify({ fromPath: "src/helper.ts", toPath: "src/renamed.ts" }),
+      });
+      expect(csrfRename.status).toBe(403);
+
+      const renameRes = await fetch(`${base}/api/file`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ fromPath: "src/helper.ts", toPath: "src/renamed.ts" }),
+      });
+      expect(renameRes.status).toBe(200);
+      expect(fs.existsSync(path.join(tmpDir, "src/helper.ts"))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, "src/renamed.ts"))).toBe(true);
+
+      const csrfDel = await fetch(`${base}/api/file?path=src/renamed.ts`, {
+        method: "DELETE",
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(csrfDel.status).toBe(403);
+
+      const delRes = await fetch(`${base}/api/file?path=src/renamed.ts`, {
+        method: "DELETE",
+        headers: { Origin: base },
+      });
+      expect(delRes.status).toBe(200);
+      expect(fs.existsSync(path.join(tmpDir, "src/renamed.ts"))).toBe(false);
+
+      const delMissing = await fetch(`${base}/api/file?path=src/renamed.ts`, {
+        method: "DELETE",
+        headers: { Origin: base },
+      });
+      expect(delMissing.status).toBe(404);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("serves GET /api/workspace/status with git branch and Phase C2 UI hooks (resizers, status bar, CRUD)", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-team-status-"));
+    fs.mkdirSync(path.join(tmpDir, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, ".git", "HEAD"), "ref: refs/heads/feat/phase-c2\n", "utf8");
+    const store = {} as unknown as TeamStore;
+    const server = createUiServer(store, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const statusRes = await fetch(`${base}/api/workspace/status`);
+      expect(statusRes.status).toBe(200);
+      const statusData = (await statusRes.json()) as { branch: string | null };
+      expect(statusData.branch).toBe("feat/phase-c2");
+
+      const htmlRes = await fetch(`${base}/`);
+      const html = await htmlRes.text();
+      expect(html).toContain('id="leftResizer"');
+      expect(html).toContain('id="rightResizer"');
+      expect(html).toContain('id="statusBar"');
+      expect(html).toContain('id="sbBranch"');
+      expect(html).toContain('id="sbCursor"');
+      expect(html).toContain('id="newFileBtn"');
+
+      const m = html.match(/<script>([\s\S]*)<\/script>/);
+      expect(m?.[1]).toBeTruthy();
+      expect(() => new vm.Script(m![1]!)).not.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
