@@ -1,11 +1,11 @@
 version: "1"
 defaultMode: "manual"
 maxValidationRetries: 2
-maxBackoffRetries: 3
+maxBackoffRetries: 1
 baseBackoffMs: 1500
 maxOutputTokens: 4096
 routes:
   orchestrator: { primary: "gemini-3.5-flash-lite", fallback: null }
   product: { primary: "gemini-3.5-flash-lite", fallback: null }
-  engineering: { primary: "gemini-3.8-flash", fallback: "gemini-4-hydrogen" }
-  qa: { primary: "gemini-3.8-flash", fallback: "gemini-4-hydrogen" }
+  engineering: { primary: "gemini-3.8-flash", fallback: "gemini-3.5-flash-lite" }
+  qa: { primary: "gemini-3.8-flash", fallback: "gemini-3.5-flash-lite" }

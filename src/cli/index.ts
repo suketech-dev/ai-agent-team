@@ -73,6 +73,17 @@ async function main(): Promise<void> {
         }
         break;
       }
+      case "resume": {
+        const runId = positional[0];
+        if (!runId) throw new Error("Usage: npm run dev -- resume <runId> --repo <path>");
+        const adapter = new GeminiFreeAdapter({
+          maxBackoffRetries: models.maxBackoffRetries,
+          baseBackoffMs: models.baseBackoffMs,
+        });
+        await engine.runAutomatic(runId, adapter);
+        console.log(`Resumed & finished ${runId}.`);
+        break;
+      }
       case "pack": {
         const runId = positional[0];
         if (!runId) throw new Error("Usage: npm run dev -- pack <runId> --repo <path>");
@@ -128,7 +139,7 @@ async function main(): Promise<void> {
         break;
       }
       default:
-        console.log("Commands: run | pack | import | status | approve | history");
+        console.log("Commands: run | resume | pack | import | status | approve | history");
     }
   } finally {
     store.close();
