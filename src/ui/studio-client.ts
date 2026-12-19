@@ -889,7 +889,13 @@ export function renderStudioClientScript(presetsJson: string): string {
         const res = await fetch("/api/runs/" + encodeURIComponent(runId) + "/apply-patches", { method: "POST" });
         const d = await res.json().catch(() => ({}));
         if (res.ok && d.ok) {
-          if (msgEl) { msgEl.style.color = "var(--ok)"; msgEl.textContent = "เขียนไฟล์ลงโปรเจกต์สำเร็จ " + d.appliedCount + " ไฟล์แล้ว (มี Backup พร้อม Revert)"; }
+          if (msgEl) {
+            msgEl.style.color = "var(--ok)";
+            msgEl.textContent =
+              "เขียนไฟล์สำเร็จ " + d.appliedCount + " ไฟล์ (มี Backup)" +
+              (d.nextSquad ? " | ขั้นต่อไป: " + d.nextSquad : "") +
+              (d.nextPackPath ? " | Pack: " + d.nextPackPath : "");
+          }
           await loadProjectFiles();
           await syncOpenTabsAfterDiskChange(d.files, false);
           await refreshDiffTab(runId);
@@ -1056,12 +1062,15 @@ export function renderStudioClientScript(presetsJson: string): string {
           if (activeRunId !== runId) return;
           if (!pd.count) return;
           const canRevert = Boolean(pd.backup && pd.backup.available);
+          const canApply = r.status === "approved" && Boolean(r.current_squad);
           const wasReverted = Boolean(pd.backup && pd.backup.revertedAt);
           const statusLabel = canRevert
             ? "Apply แล้ว (มี Backup)"
             : wasReverted
               ? "ย้อนกลับแล้ว"
-              : (pd.ok ? "พร้อม Apply" : "มี Error");
+              : !canApply
+                ? "รออนุมัติก่อน Apply"
+                : (pd.ok ? "พร้อม Apply" : "มี Error");
           const rows = pd.items.map((it) =>
             '<div class="patch-row"><span><span class="patch-badge">' + esc(it.action) + '</span> <code>' + esc(it.path) + '</code></span>' +
             '<button type="button" class="btn-ghost" data-viewdiff="1" style="min-height:26px;padding:0 8px;">ดู Diff</button></div>'
@@ -1075,7 +1084,7 @@ export function renderStudioClientScript(presetsJson: string): string {
             rows +
             '<div class="patch-actions"><span id="aiApplyMsg" style="font-size:12px;color:var(--muted);">' + (canRevert ? "กดย้อนกลับเพื่อคืนไฟล์เดิมได้" : "ตรวจ Diff ตรงกลางก่อนกด") + '</span>' +
             '<div style="display:flex;gap:6px;">' + revertBtnHtml +
-            '<button type="button" class="btn-primary" id="aiApplyBtn"' + (pd.ok ? '' : ' disabled') + '>Apply (' + pd.count + ')</button></div></div></div>';
+            '<button type="button" class="btn-primary" id="aiApplyBtn"' + (pd.ok && canApply ? '' : ' disabled') + '>Apply (' + pd.count + ')</button></div></div></div>';
           slot.querySelectorAll("[data-viewdiff]").forEach((b) => {
             b.onclick = () => openDiffTab(runId, pd);
           });

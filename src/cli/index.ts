@@ -95,6 +95,15 @@ async function main(): Promise<void> {
       case "resume": {
         const runId = positional[0];
         if (!runId) throw new Error("Usage: team resume <runId>");
+
+        const run = store.getRun(runId);
+        if (!run) throw new Error(`Run not found: ${runId}`);
+        if (run.status !== "blocked" || !run.current_squad) {
+          throw new Error(
+            "Only blocked runs with an active squad can be resumed"
+          );
+        }
+
         const adapter = new GeminiFreeAdapter({
           maxBackoffRetries: models.maxBackoffRetries,
           baseBackoffMs: models.baseBackoffMs,

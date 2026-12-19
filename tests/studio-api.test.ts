@@ -5,35 +5,91 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { TeamStore } from "../src/store/db.js";
-import { createUiServer } from "../src/ui/server.js";
+import { createUiServer, type UiServerDeps } from "../src/ui/server.js";
 
 describe("Studio HTTP API: patches, revert, workspace switcher & safe file editor", () => {
-  it("serves GET /patches, blocks cross-origin POST /apply-patches (403), and applies from localhost", async () => {
+  it("requires human approval before applying patches and blocks cross-origin requests", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-http-"));
+    let approvalGranted = false;
+    let runStatus = "awaiting_approval";
+    let currentSquad: string | null = "engineering";
+    const qaResults: unknown[] = [];
+
+    const patchHandoff = {
+      squad: "engineering",
+      patches: [
+        {
+          path: "src/generated.ts",
+          action: "create" as const,
+          reason: "สร้างไฟล์ผ่าน HTTP API",
+          content: "export const ok = true;\n",
+        },
+      ],
+    };
+
     const mockStore = {
+      getRun: () => ({
+        status: runStatus,
+        current_squad: currentSquad,
+        mode: "manual",
+        preset: "review"
+      }),
+      getApprovedApprovalStepId: () => approvalGranted ? 1 : null,
+      getStepHandoff: () => approvalGranted ? patchHandoff : null,
+      updateRun: (_id: string, status: string, squad: string | null) => {
+        runStatus = status;
+        currentSquad = squad;
+      },
+      recordQaResult: (_id: string, result: unknown) => {
+        qaResults.push(result);
+        return qaResults.length;
+      },
       getRunDetail: (runId: string) =>
         runId === "run_patch_http"
           ? {
-              steps: [
-                {
-                  handoff: {
-                    patches: [
-                      {
-                        path: "src/generated.ts",
-                        action: "create",
-                        reason: "สร้างไฟล์ผ่าน HTTP API",
-                        content: "export const ok = true;\n",
-                      },
-                    ],
-                  },
-                },
-              ],
+              steps: [{ handoff: patchHandoff }],
             }
           : null,
-      decideApproval: () => true,
+      decideApproval: (_id: string, decision: string) => {
+        if (!approvalGranted && decision === "approved" && runStatus === "awaiting_approval") {
+          approvalGranted = true;
+          runStatus = "approved";
+          return true;
+        }
+        return false;
+      },
     } as unknown as TeamStore;
 
-    const server = createUiServer(mockStore, tmpDir);
+    const fakeEngine = {
+      getNextSquadInPreset: () => "qa",
+      packCurrentStep: () =>
+        path.join(tmpDir, ".ai-team", "runs", "run_patch_http", "pack-qa.md"),
+      runAutomatic: async () => undefined,
+    };
+
+    const deps = {
+      engine: fakeEngine,
+      squads: {
+        presets: { review: ["orchestrator", "engineering", "qa"] },
+        security: { denyPatterns: [] }
+      },
+      models: {},
+      verifyRunner: async (
+        _repo: string,
+        action: "typecheck" | "test" | "build"
+      ) => ({
+        ok: true,
+        action,
+        command: `npm run ${action}`,
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 1,
+        output: `${action} passed`,
+      }),
+      adapterFactory: () => ({})
+    } as unknown as UiServerDeps;
+
+    const server = createUiServer(mockStore, tmpDir, deps);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     try {
       const port = (server.address() as AddressInfo).port;
@@ -59,15 +115,66 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       expect(csrfRes.status).toBe(403);
       expect(fs.existsSync(path.join(tmpDir, "src", "generated.ts"))).toBe(false);
 
+      const unapprovedRes = await fetch(
+        `${base}/api/runs/run_patch_http/apply-patches`,
+        {
+          method: "POST",
+          headers: { Origin: base },
+        }
+      );
+
+      expect(unapprovedRes.status).toBe(409);
+      expect(
+        fs.existsSync(path.join(tmpDir, "src", "generated.ts"))
+      ).toBe(false);
+
+      const approveRes = await fetch(
+        `${base}/api/runs/run_patch_http/approve`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: base,
+          },
+          body: JSON.stringify({
+            decision: "approved",
+            note: "Reviewed patch"
+          }),
+        }
+      );
+
+      expect(approveRes.status).toBe(200);
+
       const applyRes = await fetch(`${base}/api/runs/run_patch_http/apply-patches`, {
         method: "POST",
         headers: { Origin: base },
       });
       expect(applyRes.status).toBe(200);
-      const applyJson = (await applyRes.json()) as { ok: boolean; appliedCount: number; canRevert: boolean };
+      const applyJson = (await applyRes.json()) as {
+        ok: boolean;
+        appliedCount: number;
+        canRevert: boolean;
+        nextSquad: string;
+        nextPackPath: string | null;
+      };
       expect(applyJson.ok).toBe(true);
       expect(applyJson.appliedCount).toBe(1);
       expect(applyJson.canRevert).toBe(true);
+      expect(applyJson.nextSquad).toBe("qa");
+      expect(applyJson.nextPackPath).toContain("pack-qa.md");
+      expect(qaResults.map((item) => (item as { action: string }).action))
+        .toEqual(["typecheck", "test", "build"]);
+      expect(runStatus).toBe("running");
+      expect(currentSquad).toBe("qa");
+
+      const duplicateApply = await fetch(
+        `${base}/api/runs/run_patch_http/apply-patches`,
+        {
+          method: "POST",
+          headers: { Origin: base },
+        }
+      );
+      expect(duplicateApply.status).toBe(409);
       expect(fs.readFileSync(path.join(tmpDir, "src", "generated.ts"), "utf8")).toBe("export const ok = true;\n");
 
       const afterApplyPatches = await fetch(`${base}/api/runs/run_patch_http/patches`);
@@ -100,6 +207,201 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+
+  it("rolls back applied patches after autonomous QA failure", async () => {
+    async function scenario(denyRollback: boolean): Promise<void> {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-qa-"));
+      const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-qa-switch-"));
+
+      let runStatus = "approved";
+      let currentSquad: string | null = "engineering";
+      const calls: string[] = [];
+      const qaResults: Array<{
+        action: string;
+        ok: boolean;
+        timedOut: boolean;
+        output: string;
+      }> = [];
+
+      const security = { denyPatterns: [] as string[] };
+      const patchHandoff = {
+        squad: "engineering",
+        patches: [{
+          path: "src/generated.ts",
+          action: "create" as const,
+          reason: "QA rollback test",
+          content: "export const value = true;\n",
+        }],
+      };
+
+      let releaseQa: () => void = () => {};
+      let markQaStarted: () => void = () => {};
+      const qaGate = new Promise<void>((resolve) => { releaseQa = resolve; });
+      const qaStarted = new Promise<void>((resolve) => { markQaStarted = resolve; });
+
+      const mockStore = {
+        getRun: () => ({
+          status: runStatus,
+          current_squad: currentSquad,
+          mode: "manual",
+          preset: "review",
+          target_repo: tmpDir,
+        }),
+        getApprovedApprovalStepId: () => 1,
+        getStepHandoff: () => patchHandoff,
+        updateRun: (_id: string, status: string, squad: string | null) => {
+          runStatus = status;
+          currentSquad = squad;
+        },
+        recordQaResult: (_id: string, result: {
+          action: string;
+          ok: boolean;
+          timedOut: boolean;
+          output: string;
+        }) => {
+          qaResults.push(result);
+          return qaResults.length;
+        },
+        getQaResults: () => qaResults,
+      } as unknown as TeamStore;
+
+      const fakeEngine = {
+        getNextSquadInPreset: () => "qa",
+        packCurrentStep: () => path.join(tmpDir, ".ai-team", "pack-qa.md"),
+        runAutomatic: async () => undefined,
+      };
+
+      const deps = {
+        engine: fakeEngine,
+        squads: {
+          presets: { review: ["orchestrator", "engineering", "qa"] },
+          security,
+        },
+        models: {},
+        adapterFactory: () => ({}),
+        verifyRunner: async (
+          _repo: string,
+          action: "typecheck" | "test" | "build"
+        ) => {
+          calls.push(action);
+
+          if (action === "typecheck" && !denyRollback) {
+            markQaStarted();
+            await qaGate;
+            return {
+              ok: true, action, command: `npm run ${action}`,
+              exitCode: 0, timedOut: false, durationMs: 1, output: "passed",
+            };
+          }
+
+          if (action === "typecheck") {
+            return {
+              ok: true, action, command: `npm run ${action}`,
+              exitCode: 0, timedOut: false, durationMs: 1, output: "passed",
+            };
+          }
+
+          if (action === "test") {
+            if (denyRollback) security.denyPatterns.push("src/generated.ts");
+            return {
+              ok: false, action, command: `npm run ${action}`,
+              exitCode: 1, timedOut: false, durationMs: 2, output: "test failed",
+            };
+          }
+
+          return {
+            ok: true, action, command: `npm run ${action}`,
+            exitCode: 0, timedOut: false, durationMs: 1, output: "passed",
+          };
+        },
+      } as unknown as UiServerDeps;
+
+      const server = createUiServer(mockStore, tmpDir, deps);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+      try {
+        const port = (server.address() as AddressInfo).port;
+        const base = `http://127.0.0.1:${port}`;
+
+        const applyPromise = fetch(`${base}/api/runs/run_qa_failure/apply-patches`, {
+          method: "POST",
+          headers: { Origin: base },
+        });
+
+        if (!denyRollback) {
+          await qaStarted;
+
+          const verifyBusy = await fetch(`${base}/api/verify`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Origin: base,
+            },
+            body: JSON.stringify({ action: "test" }),
+          });
+          expect(verifyBusy.status).toBe(409);
+
+          const switchBusy = await fetch(`${base}/api/project`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Origin: base,
+            },
+            body: JSON.stringify({ path: tmpB }),
+          });
+          expect(switchBusy.status).toBe(409);
+
+          releaseQa();
+        }
+
+        const applyRes = await applyPromise;
+        const payload = await applyRes.json() as {
+          failedAction: string;
+          rollbackOk: boolean;
+          rollbackStatus: string;
+          qaResults: unknown[];
+        };
+
+        expect(calls).toEqual(["typecheck", "test"]);
+        expect(payload.failedAction).toBe("test");
+        expect(payload.qaResults).toHaveLength(2);
+        expect(qaResults).toHaveLength(2);
+
+        if (denyRollback) {
+          expect(applyRes.status).toBe(500);
+          expect(payload.rollbackOk).toBe(false);
+          expect(payload.rollbackStatus).toBe("rollback_failed");
+          expect(runStatus).toBe("rollback_failed");
+          expect(fs.existsSync(path.join(tmpDir, "src", "generated.ts"))).toBe(true);
+        } else {
+          expect(applyRes.status).toBe(409);
+          expect(payload.rollbackOk).toBe(true);
+          expect(payload.rollbackStatus).toBe("verified");
+          expect(runStatus).toBe("blocked");
+          expect(currentSquad).toBe("engineering");
+          expect(fs.existsSync(path.join(tmpDir, "src", "generated.ts"))).toBe(false);
+
+          const resumeRes = await fetch(
+            `${base}/api/runs/run_qa_failure/resume`,
+            {
+              method: "POST",
+              headers: { Origin: base },
+            }
+          );
+          expect(resumeRes.status).toBe(409);
+        }
+      } finally {
+        releaseQa();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(tmpB, { recursive: true, force: true });
+      }
+    }
+
+    await scenario(false);
+    await scenario(true);
   });
 
   it("lists projects, blocks paths outside home/tmp, and switches active project cleanly", async () => {
@@ -221,6 +523,153 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
     }
   });
 
+
+  it("holds the shared operation lock during an initial free-mode agent run", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-free-lock-"));
+    const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-free-switch-"));
+
+    let markStarted!: () => void;
+    let releaseRun!: () => void;
+
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+
+    const runGate = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+
+    const mockStore = {
+      createRun: () => ({
+        id: "run_initial_lock",
+        target_repo: tmpDir,
+        goal: "Lock test",
+        mode: "free",
+        preset: "review",
+        focus_files: "[]",
+        status: "running",
+        current_squad: "orchestrator",
+      }),
+      updateRun: () => undefined,
+      getRun: () => ({
+        status: "running",
+        current_squad: "orchestrator",
+      }),
+      listRuns: () => [],
+      getRunDetail: () => null,
+      decideApproval: () => false,
+    } as unknown as TeamStore;
+
+    const fakeEngine = {
+      runAutomatic: async () => {
+        markStarted();
+        await runGate;
+      },
+    };
+
+    const deps = {
+      engine: fakeEngine,
+      squads: {
+        presets: { review: ["orchestrator"] },
+        security: { denyPatterns: [] },
+      },
+      models: {},
+      adapterFactory: () => ({}),
+      verifyRunner: async (
+        _repo: string,
+        action: "typecheck" | "test" | "build"
+      ) => ({
+        ok: true,
+        action,
+        command: `npm run ${action}`,
+        exitCode: 0,
+        timedOut: false,
+        durationMs: 1,
+        output: "passed",
+      }),
+    } as unknown as UiServerDeps;
+
+    const server = createUiServer(mockStore, tmpDir, deps);
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve)
+    );
+
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      const startRes = await fetch(`${base}/api/runs`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: base,
+        },
+        body: JSON.stringify({
+          goal: "Lock test",
+          preset: "review",
+          mode: "free",
+          focusFiles: [],
+        }),
+      });
+
+      expect(startRes.status).toBe(202);
+      await started;
+
+      const secondRun = await fetch(`${base}/api/runs`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: base,
+        },
+        body: JSON.stringify({
+          goal: "Second run",
+          preset: "review",
+          mode: "free",
+          focusFiles: [],
+        }),
+      });
+      expect(secondRun.status).toBe(409);
+
+      const verifyBusy = await fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: base,
+        },
+        body: JSON.stringify({ action: "test" }),
+      });
+      expect(verifyBusy.status).toBe(409);
+
+      const switchBusy = await fetch(`${base}/api/project`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: base,
+        },
+        body: JSON.stringify({ path: tmpB }),
+      });
+      expect(switchBusy.status).toBe(409);
+
+      releaseRun();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      const verifyAfter = await fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: base,
+        },
+        body: JSON.stringify({ action: "test" }),
+      });
+      expect(verifyAfter.status).toBe(200);
+    } finally {
+      releaseRun();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpB, { recursive: true, force: true });
+    }
+  });
+
   it("lists allowlisted verify scripts and executes POST /api/verify with CSRF and schema guards", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-verify-"));
     fs.writeFileSync(
@@ -318,6 +767,7 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
 
   it("blocks concurrent POST /api/verify with 409 and returns 413 for bodies exceeding readBody maxBytes", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-hardening-"));
+    const tmpB = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-lock-target-"));
     fs.writeFileSync(
       path.join(tmpDir, "package.json"),
       JSON.stringify({
@@ -353,6 +803,40 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       });
       expect(secondRes.status).toBe(409);
 
+      const applyDuringVerify = await fetch(
+        `${base}/api/runs/lock-test/apply-patches`,
+        {
+          method: "POST",
+          headers: { Origin: base },
+        }
+      );
+      expect(applyDuringVerify.status).toBe(409);
+
+      const revertDuringVerify = await fetch(
+        `${base}/api/runs/lock-test/revert-patches`,
+        {
+          method: "POST",
+          headers: { Origin: base },
+        }
+      );
+      expect(revertDuringVerify.status).toBe(409);
+
+      const switchDuringVerify = await fetch(`${base}/api/project`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: base,
+        },
+        body: JSON.stringify({ path: tmpB }),
+      });
+      expect(switchDuringVerify.status).toBe(409);
+
+      const projectsDuringVerify = await fetch(`${base}/api/projects`);
+      const projectsJson = await projectsDuringVerify.json() as {
+        current: { path: string };
+      };
+      expect(projectsJson.current.path).toBe(tmpDir);
+
       const firstRes = await firstPromise;
       expect(firstRes.status).toBe(200);
 
@@ -365,6 +849,7 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpB, { recursive: true, force: true });
     }
   });
 

@@ -141,6 +141,16 @@ export class OrchestratorEngine {
     const run = this.store.getRun(runId);
     if (!run) throw new Error(`Run not found: ${runId}`);
 
+    if (run.status !== "running" && run.status !== "blocked") {
+      throw new Error(
+        `Run cannot execute from status "${run.status}"`
+      );
+    }
+
+    if (run.status === "blocked" && !run.current_squad) {
+      throw new Error("Blocked run has no active squad to resume");
+    }
+
     let currentSquad: SquadId | null = run.current_squad ?? "orchestrator";
     let previousHandoff: Handoff | null = this.store.getLatestHandoff(runId);
     const focusFiles = this.parseFocusFiles(run.focus_files);

@@ -254,10 +254,15 @@ describe("6. HITL Approval Gate", () => {
         await engine.runAutomatic(run.id, gateAdapter);
         expect(store.getRunSummary(run.id)?.pendingApprovals).toBe(1);
         expect(store.getRun(run.id)?.status).toBe("awaiting_approval");
+        expect(store.hasApprovedApproval(run.id)).toBe(false);
 
         expect(store.decideApproval(run.id, "approved", "Reviewed migration")).toBe(true);
+        expect(store.hasApprovedApproval(run.id)).toBe(true);
         expect(store.getRunSummary(run.id)?.pendingApprovals).toBe(0);
         expect(store.getRun(run.id)?.status).toBe("approved");
+        expect(store.getRun(run.id)?.current_squad).toBe("qa");
+        expect(store.getApprovedApprovalStepId(run.id)).not.toBeNull();
+        expect(store.decideApproval(run.id, "approved", "Duplicate approval")).toBe(false);
       } finally {
         store.close();
       }
@@ -497,6 +502,86 @@ describe("11. Web App Studio live run API (POST /api/runs + GET /api/files)", ()
         expect(detail.steps.length).toBe(3);
       } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()));
+        store.close();
+      }
+    });
+  });
+});
+
+describe("12. QA result persistence", () => {
+  it("persists ordered QA results across database reopen and exposes run details", () => {
+    withTempWorkspace((tmp) => {
+      const dbPath = path.join(tmp, ".ai-team", "state.db");
+      let store = new TeamStore(dbPath);
+      const run = store.createRun(tmp, "QA persistence test", "manual", "qa");
+
+      try {
+        store.recordQaResult(run.id, {
+          action: "typecheck",
+          ok: true,
+          exitCode: 0,
+          timedOut: false,
+          durationMs: 321,
+          output: "typecheck passed",
+        });
+
+        store.recordQaResult(run.id, {
+          action: "test",
+          ok: false,
+          exitCode: 1,
+          timedOut: false,
+          durationMs: 450,
+          output: "test failed",
+        });
+
+        store.recordQaResult(run.id, {
+          action: "build",
+          ok: false,
+          exitCode: null,
+          timedOut: true,
+          durationMs: 60000,
+          output: "build timeout",
+        });
+      } finally {
+        store.close();
+      }
+
+      store = new TeamStore(dbPath);
+      try {
+        const results = store.getQaResults(run.id);
+
+        expect(results).toHaveLength(3);
+        expect(results.map((item) => item.action)).toEqual([
+          "typecheck",
+          "test",
+          "build",
+        ]);
+
+        expect(results[0]).toMatchObject({
+          ok: true,
+          exit_code: 0,
+          timed_out: false,
+          duration_ms: 321,
+          output: "typecheck passed",
+        });
+
+        expect(results[1]).toMatchObject({
+          ok: false,
+          exit_code: 1,
+          timed_out: false,
+          output: "test failed",
+        });
+
+        expect(results[2]).toMatchObject({
+          ok: false,
+          exit_code: null,
+          timed_out: true,
+          duration_ms: 60000,
+          output: "build timeout",
+        });
+
+        expect(store.getRunDetail(run.id)?.qaResults).toEqual(results);
+      } finally {
         store.close();
       }
     });

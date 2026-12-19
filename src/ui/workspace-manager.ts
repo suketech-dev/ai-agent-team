@@ -70,7 +70,8 @@ export class WorkspaceManager {
     initialStore: TeamStore,
     initialRepo: string,
     private readonly toolRoot: string,
-    private readonly deps?: WorkspaceDeps
+    private readonly deps?: WorkspaceDeps,
+    private readonly isOperationBusy: () => boolean = () => false
   ) {
     this.activeStore = initialStore;
     this.activeRepo = initialRepo;
@@ -113,6 +114,13 @@ export class WorkspaceManager {
   switchProject(
     inputPath: string
   ): { ok: true; current: ProjectSummary } | { ok: false; error: string } {
+    if (this.isOperationBusy()) {
+      return {
+        ok: false,
+        error: "Cannot switch project while an operation is in progress",
+      };
+    }
+
     const checked = resolveAllowedProjectDir(inputPath);
     if (!checked.ok) {
       return checked;

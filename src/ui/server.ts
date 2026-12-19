@@ -5,6 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { detectVerifyScripts, runVerifyCommand } from "../adapters/command-runner.js";
+import { runAutonomousQa } from "../adapters/qa-runner.js";
 import {
   getPatchBackupSummary,
   revertPatches,
@@ -41,7 +42,9 @@ import {
   type WorkspaceDeps,
 } from "./workspace-manager.js";
 
-export type UiServerDeps = WorkspaceDeps;
+export type UiServerDeps = WorkspaceDeps & {
+  verifyRunner?: typeof runVerifyCommand;
+};
 
 function safeParseJson(raw: string): { ok: true; value: unknown } | { ok: false } {
   try {
@@ -73,8 +76,25 @@ function readShortTextFile(filePath: string, maxBytes = 4096): string | null {
 export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiServerDeps): http.Server {
   const presets = deps ? Object.keys(deps.squads.presets) : ["core", "fullstack", "data", "review", "code"];
   const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-  const workspace = new WorkspaceManager(store, targetRepo, toolRoot, deps);
-  let verifyInFlight = false;
+  let activeOperation: string | null = null;
+
+  const workspace = new WorkspaceManager(
+    store,
+    targetRepo,
+    toolRoot,
+    deps,
+    () => activeOperation !== null
+  );
+
+  const beginOperation = (name: string): boolean => {
+    if (activeOperation !== null) return false;
+    activeOperation = name;
+    return true;
+  };
+
+  const endOperation = (name: string): void => {
+    if (activeOperation === name) activeOperation = null;
+  };
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -105,6 +125,14 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 400, { error: "Invalid project path payload" });
           return;
         }
+        if (activeOperation !== null) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Cannot switch project while "${activeOperation}" is in progress`
+          });
+          return;
+        }
+
         const switched = workspace.switchProject(parsed.data.path);
         if (!switched.ok) {
           sendJson(res, 400, { error: switched.error });
@@ -126,16 +154,22 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 400, { error: "อนุญาตเฉพาะคำสั่ง typecheck, test หรือ build เท่านั้น" });
           return;
         }
-        if (verifyInFlight) {
-          sendJson(res, 409, { ok: false, error: "กำลังรันคำสั่งตรวจสอบอยู่ กรุณารอให้เสร็จก่อน" });
+        if (!beginOperation("verify")) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Another operation is in progress: ${activeOperation}`
+          });
           return;
         }
-        verifyInFlight = true;
+
+        const repoRoot = workspace.repo;
+
         try {
-          const result = await runVerifyCommand(workspace.repo, parsed.data.action);
+          const runner = deps?.verifyRunner ?? runVerifyCommand;
+          const result = await runner(repoRoot, parsed.data.action);
           sendJson(res, 200, result);
         } finally {
-          verifyInFlight = false;
+          endOperation("verify");
         }
         return;
       }
@@ -426,29 +460,53 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 400, { error: `Unknown preset: ${parsed.data.preset}` });
           return;
         }
-        const runStore = workspace.store;
-        const runEngine = workspace.engine;
-        const initialSquad = presetSeq[0] ?? "orchestrator";
-        const run = runStore.createRun(
-          workspace.repo,
-          parsed.data.goal,
-          parsed.data.mode as RunMode,
-          initialSquad,
-          parsed.data.preset,
-          parsed.data.focusFiles
-        );
+        const isFreeRun = parsed.data.mode === "free";
 
-        if (parsed.data.mode === "manual") {
-          const packPath = runEngine.packCurrentStep(run.id);
-          sendJson(res, 201, { runId: run.id, mode: "manual", packPath });
+        if (isFreeRun && !beginOperation("run")) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Another operation is in progress: ${activeOperation}`
+          });
           return;
         }
 
-        const adapter = workspace.createAdapter();
-        void runEngine.runAutomatic(run.id, adapter).catch(() => {
-          runStore.updateRun(run.id, "blocked", runStore.getRun(run.id)?.current_squad ?? null);
-        });
-        sendJson(res, 202, { runId: run.id, mode: "free", status: "running" });
+        const runStore = workspace.store;
+        const runEngine = workspace.engine;
+        let runLockTransferred = false;
+
+        try {
+          const initialSquad = presetSeq[0] ?? "orchestrator";
+          const run = runStore.createRun(
+            workspace.repo,
+            parsed.data.goal,
+            parsed.data.mode as RunMode,
+            initialSquad,
+            parsed.data.preset,
+            parsed.data.focusFiles
+          );
+
+          if (parsed.data.mode === "manual") {
+            const packPath = runEngine.packCurrentStep(run.id);
+            sendJson(res, 201, { runId: run.id, mode: "manual", packPath });
+            return;
+          }
+
+          const adapter = workspace.createAdapter();
+          void runEngine.runAutomatic(run.id, adapter).catch(() => {
+            runStore.updateRun(
+              run.id,
+              "blocked",
+              runStore.getRun(run.id)?.current_squad ?? null
+            );
+          }).finally(() => endOperation("run"));
+
+          runLockTransferred = true;
+          sendJson(res, 202, { runId: run.id, mode: "free", status: "running" });
+        } finally {
+          if (isFreeRun && !runLockTransferred) {
+            endOperation("run");
+          }
+        }
         return;
       }
 
@@ -477,11 +535,36 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 404, { error: "Run not found" });
           return;
         }
-        runStore.updateRun(runId, "running", run.current_squad);
+        if (run.status !== "blocked" || !run.current_squad) {
+          sendJson(res, 409, {
+            error: "Only blocked runs with an active squad can be resumed"
+          });
+          return;
+        }
+
+        const qaHistory = runStore.getQaResults(runId);
+        const latestQa = qaHistory[qaHistory.length - 1];
+
+        if (latestQa && !latestQa.ok) {
+          sendJson(res, 409, {
+            error: "Resume blocked: the latest Autonomous QA failed. A new approved patch/run is required."
+          });
+          return;
+        }
+
         const adapter = workspace.createAdapter();
+
+        if (!beginOperation("run")) {
+          sendJson(res, 409, {
+            error: `Another operation is in progress: ${activeOperation}`
+          });
+          return;
+        }
+
+        runStore.updateRun(runId, "running", run.current_squad);
         void runEngine.runAutomatic(runId, adapter).catch(() => {
           runStore.updateRun(runId, "blocked", runStore.getRun(runId)?.current_squad ?? null);
-        });
+        }).finally(() => endOperation("run"));
         sendJson(res, 202, { ok: true, runId, status: "running" });
         return;
       }
@@ -517,45 +600,278 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
       const applyPatchesMatch = pathname.match(/^\/api\/runs\/([^/]+)\/apply-patches$/);
       if (req.method === "POST" && applyPatchesMatch && applyPatchesMatch[1]) {
         const runId = decodeURIComponent(applyPatchesMatch[1]);
-        const detail = workspace.store.getRunDetail(runId);
-        if (!detail) {
+
+        if (activeOperation !== null) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Another operation is in progress: ${activeOperation}`
+          });
+          return;
+        }
+
+        const repoRoot = workspace.repo;
+        const denyPatterns = workspace.denyPatterns;
+        const runStore = workspace.store;
+        const runEngine = workspace.engine;
+
+        const run = runStore.getRun(runId);
+        if (!run) {
           sendJson(res, 404, { error: "Run not found" });
           return;
         }
-        const patches = extractRunPatches(detail as unknown as { steps: Array<Record<string, unknown>> });
-        if (patches.length === 0) {
-          sendJson(res, 400, { error: "No patches found in this run" });
+
+        if (run.status !== "approved" || !run.current_squad) {
+          sendJson(res, 409, {
+            ok: false,
+            error: "Patch application requires an approved run with an active squad"
+          });
           return;
         }
-        const applied = applyPatches(workspace.repo, patches, workspace.denyPatterns);
-        if (!applied.ok) {
-          sendJson(res, 409, { ok: false, error: applied.error });
+
+        if (!runEngine) {
+          sendJson(res, 503, { error: "Orchestrator engine unavailable" });
           return;
         }
-        savePatchBackup(workspace.repo, runId, applied.files);
-        workspace.store.decideApproval(runId, "approved", "Applied patches via Studio UI");
-        sendJson(res, 200, {
-          ok: true,
-          appliedCount: applied.appliedCount,
-          canRevert: true,
-          files: applied.files.map((f) => ({ path: f.path, action: f.action })),
-        });
+
+        const stepId = runStore.getApprovedApprovalStepId(runId);
+        if (stepId === null) {
+          sendJson(res, 409, { error: "No approved patch step found" });
+          return;
+        }
+
+        const handoff = runStore.getStepHandoff(runId, stepId);
+        const patches = handoff?.patches ?? [];
+
+        if (!handoff || handoff.squad !== run.current_squad || patches.length === 0) {
+          sendJson(res, 409, {
+            error: "Approved step does not match patch source"
+          });
+          return;
+        }
+
+        const previousBackup = getPatchBackupSummary(repoRoot, runId);
+        if (previousBackup.appliedAt) {
+          sendJson(res, 409, {
+            error: "This run has already applied a patch batch"
+          });
+          return;
+        }
+
+        const nextSquad = runEngine.getNextSquadInPreset(
+          run.preset,
+          run.current_squad
+        );
+
+        if (nextSquad === "human") {
+          sendJson(res, 409, { error: "Invalid continuation target" });
+          return;
+        }
+
+        const adapter =
+          run.mode === "free" && nextSquad !== "done"
+            ? workspace.createAdapter()
+            : null;
+
+        if (!beginOperation("apply")) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Another operation is in progress: ${activeOperation}`
+          });
+          return;
+        }
+
+        let backupCreated = false;
+
+        try {
+          const preview = previewPatches(
+            repoRoot,
+            patches,
+            denyPatterns
+          );
+
+          if (!preview.ok) {
+            const failed = preview.items.find((item) => !item.ok);
+            sendJson(res, 409, {
+              ok: false,
+              error: failed?.error ?? "Patch validation failed"
+            });
+            return;
+          }
+
+          savePatchBackup(
+            repoRoot,
+            runId,
+            preview.items.map((item) => ({
+              path: item.path,
+              action: item.action,
+              backupContent: item.backupContent
+            }))
+          );
+          backupCreated = true;
+
+          const applied = applyPatches(
+            repoRoot,
+            patches,
+            denyPatterns
+          );
+
+          if (!applied.ok) {
+            const rollback = revertPatches(repoRoot, runId, denyPatterns);
+            const rollbackFailed = !rollback.ok;
+
+            runStore.updateRun(
+              runId,
+              rollbackFailed ? "rollback_failed" : "blocked",
+              run.current_squad
+            );
+
+            sendJson(res, rollbackFailed ? 500 : 409, {
+              ok: false,
+              error: applied.error,
+              rollbackOk: rollback.ok,
+              rollbackError: rollback.error ?? null,
+              rollbackStatus: rollbackFailed ? "rollback_failed" : "verified"
+            });
+            return;
+          }
+
+          const qa = await runAutonomousQa(
+            repoRoot,
+            deps?.verifyRunner ?? runVerifyCommand
+          );
+
+          for (const result of qa.results) {
+            runStore.recordQaResult(runId, {
+              action: result.action,
+              ok: result.ok,
+              exitCode: result.exitCode,
+              timedOut: result.timedOut,
+              durationMs: result.durationMs,
+              output: result.output
+            });
+          }
+
+          if (!qa.ok) {
+            const rollback = revertPatches(repoRoot, runId, denyPatterns);
+            const rollbackFailed = !rollback.ok;
+
+            runStore.updateRun(
+              runId,
+              rollbackFailed ? "rollback_failed" : "blocked",
+              run.current_squad
+            );
+
+            sendJson(res, rollbackFailed ? 500 : 409, {
+              ok: false,
+              error: `Autonomous QA failed at ${qa.failedAction}`,
+              failedAction: qa.failedAction,
+              qaResults: qa.results,
+              rollbackOk: rollback.ok,
+              rollbackError: rollback.error ?? null,
+              rollbackStatus: rollbackFailed ? "rollback_failed" : "verified"
+            });
+            return;
+          }
+
+          let nextPackPath: string | null = null;
+
+          if (nextSquad === "done") {
+            runStore.updateRun(runId, "completed", null);
+          } else {
+            runStore.updateRun(runId, "running", nextSquad);
+
+            if (run.mode === "free") {
+              activeOperation = "run";
+              void runEngine.runAutomatic(runId, adapter!).catch(() => {
+                const current = runStore.getRun(runId);
+                if (current?.status === "running" && current.current_squad) {
+                  runStore.updateRun(
+                    runId,
+                    "blocked",
+                    current.current_squad
+                  );
+                }
+              }).finally(() => endOperation("run"));
+            } else {
+              nextPackPath = runEngine.packCurrentStep(runId);
+            }
+          }
+
+          sendJson(res, 200, {
+            ok: true,
+            appliedCount: applied.appliedCount,
+            canRevert: true,
+            files: applied.files.map((f) => ({
+              path: f.path,
+              action: f.action
+            })),
+            nextSquad,
+            nextPackPath,
+            qaResults: qa.results
+          });
+        } catch (error) {
+          const rollback = backupCreated
+            ? revertPatches(repoRoot, runId, denyPatterns)
+            : null;
+
+          const rollbackFailed = rollback !== null && !rollback.ok;
+          runStore.updateRun(
+            runId,
+            rollbackFailed ? "rollback_failed" : "blocked",
+            run.current_squad
+          );
+
+          sendJson(res, 500, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+            rollbackOk: rollback?.ok ?? null,
+            rollbackError: rollback?.error ?? null,
+            rollbackStatus: rollback === null
+              ? "not_required"
+              : rollback.ok
+                ? "verified"
+                : "rollback_failed"
+          });
+        } finally {
+          endOperation("apply");
+        }
+
         return;
       }
 
       const revertPatchesMatch = pathname.match(/^\/api\/runs\/([^/]+)\/revert-patches$/);
       if (req.method === "POST" && revertPatchesMatch && revertPatchesMatch[1]) {
         const runId = decodeURIComponent(revertPatchesMatch[1]);
-        const reverted = revertPatches(workspace.repo, runId, workspace.denyPatterns);
-        if (!reverted.ok) {
-          sendJson(res, reverted.statusCode ?? 409, { ok: false, error: reverted.error });
+
+        if (!beginOperation("revert")) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Another operation is in progress: ${activeOperation}`
+          });
           return;
         }
-        sendJson(res, 200, {
-          ok: true,
-          revertedCount: reverted.revertedCount,
-          files: reverted.files,
-        });
+
+        const repoRoot = workspace.repo;
+        const denyPatterns = workspace.denyPatterns;
+
+        try {
+          const reverted = revertPatches(repoRoot, runId, denyPatterns);
+          if (!reverted.ok) {
+            sendJson(res, reverted.statusCode ?? 409, {
+              ok: false,
+              error: reverted.error
+            });
+            return;
+          }
+
+          sendJson(res, 200, {
+            ok: true,
+            revertedCount: reverted.revertedCount,
+            files: reverted.files,
+          });
+        } finally {
+          endOperation("revert");
+        }
         return;
       }
 
@@ -567,8 +883,23 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 400, { error: "Invalid approval payload" });
           return;
         }
+        const runId = decodeURIComponent(approveMatch[1]);
+        const approvalRun = workspace.store.getRun(runId);
+
+        if (!approvalRun) {
+          sendJson(res, 404, { error: "Run not found" });
+          return;
+        }
+
+        if (approvalRun.status !== "awaiting_approval") {
+          sendJson(res, 409, {
+            error: "Run is not awaiting human approval"
+          });
+          return;
+        }
+
         const ok = workspace.store.decideApproval(
-          decodeURIComponent(approveMatch[1]),
+          runId,
           parsed.data.decision,
           parsed.data.note
         );

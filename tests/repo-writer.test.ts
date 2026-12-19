@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { getPatchBackupSummary, revertPatches, savePatchBackup } from "../src/adapters/patch-backup.js";
 import { isBinaryBuffer, resolveSafeRepoPath } from "../src/adapters/path-guard.js";
 import { applyPatches, previewPatches } from "../src/adapters/repo-writer.js";
+
 import { parseHandoffJson } from "../src/contracts/handoff.js";
 
 describe("CodePatch contract, path-guard, patch-backup & safe repo-writer", () => {
@@ -204,4 +205,70 @@ describe("CodePatch contract, path-guard, patch-backup & safe repo-writer", () =
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("compensates filesystem after partial revert failure", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-revert-fail-"));
+
+    try {
+      const first = path.join(tmpDir, "src", "first.ts");
+      const second = path.join(tmpDir, "src", "second.ts");
+
+      fs.mkdirSync(path.dirname(first), { recursive: true });
+      fs.writeFileSync(first, "export const first = 1;\n", "utf8");
+      fs.writeFileSync(second, "export const second = 1;\n", "utf8");
+
+      const applied = applyPatches(tmpDir, [
+        {
+          path: "src/first.ts",
+          action: "update",
+          reason: "test",
+          searchBlock: "first = 1",
+          replaceBlock: "first = 99",
+        },
+        {
+          path: "src/second.ts",
+          action: "update",
+          reason: "test",
+          searchBlock: "second = 1",
+          replaceBlock: "second = 99",
+        },
+      ]);
+
+      expect(applied.ok).toBe(true);
+      savePatchBackup(tmpDir, "run_revert_fail", applied.files);
+
+      const originalRename = fs.renameSync.bind(fs);
+      let injected = false;
+
+      const renameSpy = vi.spyOn(fs, "renameSync").mockImplementation((oldPath, newPath) => {
+        if (!injected && String(newPath) === first) {
+          injected = true;
+          throw new Error("Injected restore failure");
+        }
+        return originalRename(oldPath, newPath);
+      });
+
+      try {
+        const result = revertPatches(tmpDir, "run_revert_fail");
+
+        expect(injected).toBe(true);
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain(
+          "Pre-revert filesystem and metadata restored and verified."
+        );
+
+        expect(fs.readFileSync(first, "utf8")).toBe("export const first = 99;\n");
+        expect(fs.readFileSync(second, "utf8")).toBe("export const second = 99;\n");
+
+        const summary = getPatchBackupSummary(tmpDir, "run_revert_fail");
+        expect(summary.available).toBe(true);
+        expect(summary.revertedAt).toBe(null);
+      } finally {
+        renameSpy.mockRestore();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
 });

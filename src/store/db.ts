@@ -23,6 +23,29 @@ export interface RunRow {
   updated_at: string;
 }
 
+export type QaAction = "typecheck" | "test" | "build";
+
+export interface QaResultInput {
+  action: QaAction;
+  ok: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  output: string;
+}
+
+export interface QaResultRow {
+  id: number;
+  run_id: string;
+  action: QaAction;
+  ok: boolean;
+  exit_code: number | null;
+  timed_out: boolean;
+  duration_ms: number;
+  output: string;
+  created_at: string;
+}
+
 export interface StepSummaryRow {
   squad: string;
   model: string;
@@ -100,6 +123,18 @@ export class TeamStore {
         note TEXT,
         decided_at TEXT
       );
+
+      CREATE TABLE IF NOT EXISTS qa_results (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        action TEXT NOT NULL CHECK(action IN ('typecheck', 'test', 'build')),
+        ok INTEGER NOT NULL CHECK(ok IN (0, 1)),
+        exit_code INTEGER,
+        timed_out INTEGER NOT NULL CHECK(timed_out IN (0, 1)),
+        duration_ms INTEGER NOT NULL CHECK(duration_ms >= 0),
+        output TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
 
     this.ensureColumn("runs", "preset", "TEXT NOT NULL DEFAULT 'core'");
@@ -114,6 +149,7 @@ export class TeamStore {
       CREATE INDEX IF NOT EXISTS idx_steps_cache_hash ON steps(cache_hash);
       CREATE INDEX IF NOT EXISTS idx_steps_run_id ON steps(run_id);
       CREATE INDEX IF NOT EXISTS idx_approvals_run_id ON approvals(run_id);
+      CREATE INDEX IF NOT EXISTS idx_qa_results_run_id ON qa_results(run_id, id);
     `);
   }
 
@@ -208,17 +244,89 @@ export class TeamStore {
   }
 
   decideApproval(runId: string, decision: "approved" | "rejected", note?: string): boolean {
-    const res = this.db
-      .prepare(
-        `UPDATE approvals SET decision = ?, note = ?, decided_at = ?
-         WHERE run_id = ? AND decision = 'pending'`
-      )
-      .run(decision, note ?? null, new Date().toISOString(), runId);
-    if (Number(res.changes) > 0) {
-      this.updateRun(runId, decision === "approved" ? "approved" : "rejected", null);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const run = this.getRun(runId);
+
+      if (!run || run.status !== "awaiting_approval") {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+
+      const now = new Date().toISOString();
+
+      const approval = this.db
+        .prepare(
+          `UPDATE approvals
+           SET decision = ?, note = ?, decided_at = ?
+           WHERE id = (
+             SELECT id FROM approvals
+             WHERE run_id = ? AND decision = 'pending'
+             ORDER BY id DESC LIMIT 1
+           )`
+        )
+        .run(decision, note ?? null, now, runId);
+
+      if (Number(approval.changes) !== 1) {
+        this.db.exec("ROLLBACK");
+        return false;
+      }
+
+      const updated = this.db
+        .prepare(
+          `UPDATE runs
+           SET status = ?, updated_at = ?
+           WHERE id = ? AND status = 'awaiting_approval'`
+        )
+        .run(decision, now, runId);
+
+      if (Number(updated.changes) !== 1) {
+        throw new Error("Approval state transition failed");
+      }
+
+      this.db.exec("COMMIT");
       return true;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {}
+      throw error;
     }
-    return false;
+  }
+
+  hasApprovedApproval(runId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS approved
+         FROM approvals
+         WHERE run_id = ? AND decision = 'approved'
+         LIMIT 1`
+      )
+      .get(runId);
+    return Boolean(row);
+  }
+
+  getApprovedApprovalStepId(runId: string): number | null {
+    const row = this.db
+      .prepare(
+        `SELECT step_id FROM approvals
+         WHERE run_id = ? AND decision = 'approved'
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(runId) as { step_id: number } | undefined;
+
+    return row ? Number(row.step_id) : null;
+  }
+
+  getStepHandoff(runId: string, stepId: number): Handoff | null {
+    const row = this.db
+      .prepare(
+        `SELECT handoff_json FROM steps
+         WHERE run_id = ? AND id = ?`
+      )
+      .get(runId, stepId) as { handoff_json: string } | undefined;
+
+    return row ? (JSON.parse(row.handoff_json) as Handoff) : null;
   }
 
   getLatestHandoff(runId: string): Handoff | null {
@@ -270,6 +378,7 @@ export class TeamStore {
     steps: Array<StepSummaryRow & { handoff: Handoff; created_at: string }>;
     artifacts: Array<{ path: string; kind: string; checksum: string }>;
     approvals: Array<{ id: number; action: string; decision: string; note: string | null; decided_at: string | null }>;
+    qaResults: QaResultRow[];
     totalInputTokens: number;
     totalOutputTokens: number;
     artifactCount: number;
@@ -293,7 +402,63 @@ export class TeamStore {
     const approvals = this.db
       .prepare(`SELECT id, action, decision, note, decided_at FROM approvals WHERE run_id = ? ORDER BY id ASC`)
       .all(runId) as unknown as Array<{ id: number; action: string; decision: string; note: string | null; decided_at: string | null }>;
-    return { ...summary, steps, artifacts, approvals };
+    return { ...summary, steps, artifacts, approvals, qaResults: this.getQaResults(runId) };
+  }
+
+  recordQaResult(runId: string, result: QaResultInput): number {
+    if (!this.getRun(runId)) {
+      throw new Error(`Run not found: ${runId}`);
+    }
+
+    if (!Number.isFinite(result.durationMs) || result.durationMs < 0) {
+      throw new Error("Invalid QA duration");
+    }
+
+    if (result.exitCode !== null && !Number.isInteger(result.exitCode)) {
+      throw new Error("Invalid QA exit code");
+    }
+
+    const res = this.db
+      .prepare(
+        `INSERT INTO qa_results
+          (run_id, action, ok, exit_code, timed_out, duration_ms, output, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        runId,
+        result.action,
+        result.ok ? 1 : 0,
+        result.exitCode,
+        result.timedOut ? 1 : 0,
+        Math.trunc(result.durationMs),
+        result.output,
+        new Date().toISOString()
+      );
+
+    return Number(res.lastInsertRowid);
+  }
+
+  getQaResults(runId: string): QaResultRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, run_id, action, ok, exit_code, timed_out,
+                duration_ms, output, created_at
+         FROM qa_results
+         WHERE run_id = ?
+         ORDER BY id ASC`
+      )
+      .all(runId) as Array<
+        Omit<QaResultRow, "ok" | "timed_out"> & {
+          ok: number;
+          timed_out: number;
+        }
+      >;
+
+    return rows.map((row) => ({
+      ...row,
+      ok: row.ok === 1,
+      timed_out: row.timed_out === 1,
+    }));
   }
 
   close(): void {
