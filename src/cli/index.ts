@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 import { loadConfigs } from "../config.js";
 import { GeminiFreeAdapter } from "../adapters/gemini-free.js";
 import { OrchestratorEngine } from "../orchestrator/engine.js";
@@ -31,7 +33,7 @@ function parseArgs(argv: string[]): { cmd: string; positional: string[]; flags: 
 }
 
 function loadDotEnvIfExists(): void {
-  const envPath = path.join(process.cwd(), ".env");
+  const envPath = path.join(TOOL_ROOT, ".env");
   if (!fs.existsSync(envPath)) return;
   for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -47,10 +49,10 @@ function loadDotEnvIfExists(): void {
 async function main(): Promise<void> {
   loadDotEnvIfExists();
   const { cmd, positional, flags } = parseArgs(process.argv.slice(2));
-  const { squads, models } = loadConfigs(process.cwd());
+  const { squads, models } = loadConfigs(TOOL_ROOT);
   const targetRepo = flags.repo ? path.resolve(flags.repo) : process.cwd();
   const store = new TeamStore(path.join(targetRepo, ".ai-team", "state.db"));
-  const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+  const engine = new OrchestratorEngine(TOOL_ROOT, squads, models, store);
 
   try {
     switch (cmd) {

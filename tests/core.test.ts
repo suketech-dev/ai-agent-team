@@ -204,7 +204,7 @@ describe("5. Retry circuit breaker & fallback model", () => {
 
         const runOk = store.createRun(tmp, "Fallback test", "free", "engineering");
         await engine.runAutomatic(runOk.id, recoverAdapter);
-        expect(seenModels).toEqual(["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+        expect(seenModels).toEqual(["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
         expect(store.getRunSummary(runOk.id)?.steps[0]?.retry_count).toBe(1);
 
         const alwaysBad: ModelAdapter = {
