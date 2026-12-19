@@ -708,4 +708,11 @@ export const STUDIO_STYLES = `
     body.light .term-output { background: #0f172a; color: #e2e8f0; }
     .verify-drawer.collapsed .term-output { display: none; }
 
+
+    .chip-sel {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: var(--text);
+    }
+
 `;

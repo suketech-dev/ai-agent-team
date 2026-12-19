@@ -26,6 +26,8 @@ export function renderStudioClientScript(presetsJson: string): string {
 
     let allFiles = [];
     let selectedFiles = [];
+        activeSelection = null;
+    let activeSelection = null;
     let openTabs = [];
     let activeTabKey = null;
     let activeAiTab = "agent";
@@ -163,6 +165,56 @@ export function renderStudioClientScript(presetsJson: string): string {
       return openTabs.some((t) => t.kind === "file" && t.content !== t.savedContent);
     }
 
+    
+    function computeLineSelection(fullText, startIdx, endIdx) {
+      if (startIdx == null || endIdx == null || endIdx <= startIdx) return null;
+      const beforeStart = fullText.slice(0, startIdx);
+      const beforeEnd = fullText.slice(0, endIdx);
+      const startLine = beforeStart.split(String.fromCharCode(10)).length;
+      const endLine = beforeEnd.split(String.fromCharCode(10)).length;
+      const rawText = fullText.slice(startIdx, endIdx);
+      if (!rawText.trim()) return null;
+      const capped = rawText.length > 2200 ? (rawText.slice(0, 2200) + String.fromCharCode(10) + "...(truncated)") : rawText;
+      return { startLine, endLine, text: capped };
+    }
+
+    function updateSelectionButton() {
+      const btn = document.getElementById("sendSelectionBtn");
+      const ta = document.getElementById("codeTextarea");
+      const tab = openTabs.find((t) => t.key === activeTabKey && t.kind === "file");
+      if (!btn) return;
+      if (!ta || !tab) {
+        btn.style.display = "none";
+        return;
+      }
+      const sel = computeLineSelection(ta.value, ta.selectionStart, ta.selectionEnd);
+      if (!sel) {
+        btn.style.display = "none";
+        return;
+      }
+      btn.style.display = "";
+      btn.textContent = "ส่งบรรทัด " + sel.startLine + "-" + sel.endLine + " ให้ AI (⌘L)";
+    }
+
+    function captureEditorSelection() {
+      const tab = openTabs.find((t) => t.key === activeTabKey && t.kind === "file");
+      const ta = document.getElementById("codeTextarea");
+      if (tab && !selectedFiles.includes(tab.path)) {
+        selectedFiles.push(tab.path);
+      }
+      if (tab && ta) {
+        const sel = computeLineSelection(ta.value, ta.selectionStart, ta.selectionEnd);
+        if (sel) {
+          activeSelection = { path: tab.path, startLine: sel.startLine, endLine: sel.endLine, text: sel.text };
+        }
+      }
+      if (activeAiTab === "history") setAiTab("agent");
+      renderFileChips();
+      renderFileTree();
+      const inp = document.getElementById("goalInput");
+      if (inp) inp.focus();
+    }
+
     function toggleContextFile(filePath) {
       if (selectedFiles.includes(filePath)) {
         selectedFiles = selectedFiles.filter((f) => f !== filePath);
@@ -175,22 +227,35 @@ export function renderStudioClientScript(presetsJson: string): string {
 
     function renderFileChips() {
       const wrap = document.getElementById("fileChips");
-      if (!selectedFiles.length) {
-        const activeTab = openTabs.find((t) => t.key === activeTabKey && t.kind === "file");
-        wrap.innerHTML = activeTab
-          ? '<span class="chip" style="background:var(--bg-surface-2);border-color:var(--border);color:var(--muted);" title="ส่งไฟล์ที่เปิดอยู่ตรงกลางให้ AI อัตโนมัติ">อัตโนมัติ: @' + esc(activeTab.path) + '</span>'
-          : "";
-        return;
+      const parts = [];
+      if (activeSelection) {
+        parts.push(
+          '<span class="chip chip-sel" title="โค้ดที่ไฮไลต์จะถูกส่งไปพร้อมคำสั่ง"><span>&#x2702; ' +
+          esc(activeSelection.path) + ':L' + activeSelection.startLine + '-' + activeSelection.endLine +
+          '</span><button type="button" aria-label="ล้างโค้ดที่เลือก" data-rm-sel="1">&times;</button></span>'
+        );
       }
-      wrap.innerHTML = selectedFiles.map((f) =>
-        '<span class="chip"><span>@' + esc(f) + '</span><button type="button" aria-label="ถอดไฟล์" data-rm="' + esc(f) + '">&times;</button></span>'
-      ).join("");
-      wrap.querySelectorAll("button").forEach((b) => {
+      if (selectedFiles.length) {
+        for (const f of selectedFiles) {
+          parts.push('<span class="chip"><span>@' + esc(f) + '</span><button type="button" aria-label="ถอดไฟล์" data-rm="' + esc(f) + '">&times;</button></span>');
+        }
+      } else if (!activeSelection) {
+        const activeTab = openTabs.find((t) => t.key === activeTabKey && t.kind === "file");
+        if (activeTab) {
+          parts.push('<span class="chip" style="background:var(--bg-surface-2);border-color:var(--border);color:var(--muted);" title="ส่งไฟล์ที่เปิดอยู่ตรงกลางให้ AI อัตโนมัติ">อัตโนมัติ: @' + esc(activeTab.path) + '</span>');
+        }
+      }
+      wrap.innerHTML = parts.join("");
+      wrap.querySelectorAll("[data-rm]").forEach((b) => {
         b.onclick = () => {
           const target = b.getAttribute("data-rm");
           if (target) toggleContextFile(target);
         };
       });
+      const rmSel = wrap.querySelector("[data-rm-sel]");
+      if (rmSel) {
+        rmSel.onclick = () => { activeSelection = null; renderFileChips(); };
+      }
     }
 
     function buildTree(paths) {
@@ -390,6 +455,8 @@ export function renderStudioClientScript(presetsJson: string): string {
       const crumb = document.getElementById("editorBreadcrumb");
       const saveBtn = document.getElementById("saveFileBtn");
       const attachBtn = document.getElementById("attachActiveBtn");
+      const selBtn = document.getElementById("sendSelectionBtn");
+      if (selBtn) selBtn.style.display = "none";
       const tab = openTabs.find((t) => t.key === activeTabKey);
 
       if (!tab) {
@@ -440,10 +507,17 @@ export function renderStudioClientScript(presetsJson: string): string {
           renderTabs();
         });
         ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
+        ta.addEventListener("select", updateSelectionButton);
+        ta.addEventListener("keyup", updateSelectionButton);
+        ta.addEventListener("mouseup", updateSelectionButton);
+        if (selBtn) selBtn.onclick = captureEditorSelection;
         ta.addEventListener("keydown", (e) => {
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
             e.preventDefault();
             saveActiveFile();
+          } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+            e.preventDefault();
+            captureEditorSelection();
           } else if (e.key === "Tab") {
             e.preventDefault();
             const s = ta.selectionStart;
@@ -747,8 +821,16 @@ export function renderStudioClientScript(presetsJson: string): string {
       const input = document.getElementById("goalInput");
       const btn = document.getElementById("sendBtn");
       const errBox = document.getElementById("composerErr");
-      const goal = input.value.trim();
-      if (!goal) return;
+      const rawGoal = input.value.trim();
+      if (!rawGoal) return;
+      const fence = String.fromCharCode(96).repeat(3);
+      const nl = String.fromCharCode(10);
+      let goal = rawGoal;
+      if (activeSelection) {
+        const snippet = nl + nl + "[Selected Code: " + activeSelection.path + " L" + activeSelection.startLine + "-" + activeSelection.endLine + "]" + nl + fence + nl + activeSelection.text + nl + fence;
+        const maxUserLen = Math.max(200, 3950 - snippet.length);
+        goal = (rawGoal.length > maxUserLen ? rawGoal.slice(0, maxUserLen) : rawGoal) + snippet;
+      }
       errBox.classList.remove("show");
       errBox.textContent = "";
 
@@ -771,6 +853,8 @@ export function renderStudioClientScript(presetsJson: string): string {
         const data = await res.json().catch(() => ({}));
         if (res.ok) {
           input.value = "";
+          activeSelection = null;
+          renderFileChips();
           const newId = data.runId || data.id;
           if (newId) await loadRunDetail(newId);
         } else {
@@ -918,7 +1002,10 @@ export function renderStudioClientScript(presetsJson: string): string {
       if (dr) setVerifyDrawerOpen(dr.classList.contains("collapsed"));
     };
     document.addEventListener("keydown", (e) => {
-      if (e.ctrlKey && e.key === String.fromCharCode(96)) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        captureEditorSelection();
+      } else if (e.ctrlKey && e.key === String.fromCharCode(96)) {
         e.preventDefault();
         const dr = document.getElementById("verifyDrawer");
         if (dr) setVerifyDrawerOpen(dr.classList.contains("collapsed"));

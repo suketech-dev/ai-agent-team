@@ -54,6 +54,7 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
         <div class="tabs" id="editorTabs" role="tablist"></div>
         <div class="editor-actions">
           <span class="save-status" id="saveStatus"></span>
+          <button type="button" class="btn-ghost" id="sendSelectionBtn" style="display:none;" title="ส่งโค้ดที่ไฮไลต์ให้ AI (&#x2318;L)">&#x2702; ส่งที่เลือก (&#x2318;L)</button>
           <button type="button" class="btn-ghost" id="attachActiveBtn" style="display:none;" title="แนบไฟล์นี้ให้ AI">+ @Context</button>
           <button type="button" class="btn-primary" id="saveFileBtn" style="display:none;">บันทึก (&#x2318;S)</button>
         </div>

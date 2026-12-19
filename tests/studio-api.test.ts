@@ -277,4 +277,33 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("serves Carbon & Alabaster Studio HTML with Select-to-Edit (Cmd+L), Verify Drawer, and Revert hooks", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-html-"));
+    const mockStore = {
+      listRuns: () => [],
+      getRunDetail: () => null,
+      decideApproval: () => false,
+    } as unknown as TeamStore;
+
+    const server = createUiServer(mockStore, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const res = await fetch(`http://127.0.0.1:${port}/`);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("#09090b");
+      expect(html).toContain("#6366f1");
+      expect(html).not.toContain("#2c001e");
+      expect(html).not.toContain("#e95420");
+      expect(html).toContain("sendSelectionBtn");
+      expect(html).toContain("captureEditorSelection");
+      expect(html).toContain("verifyDrawer");
+      expect(html).toContain("revert-patches");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
