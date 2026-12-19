@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import { loadConfigs } from "../config.js";
+import { GeminiFreeAdapter } from "../adapters/gemini-free.js";
+import { OrchestratorEngine } from "../orchestrator/engine.js";
+import { TeamStore, type RunMode } from "../store/db.js";
+
+function parseArgs(argv: string[]): { cmd: string; positional: string[]; flags: Record<string, string> } {
+  const cmd = argv[0] ?? "help";
+  const rest = argv.slice(1);
+  const positional: string[] = [];
+  const flags: Record<string, string> = {};
+  for (let i = 0; i < rest.length; i++) {
+    const token = rest[i];
+    if (!token) continue;
+    if (token.startsWith("--")) {
+      const key = token.slice(2);
+      const next = rest[i + 1];
+      if (next && !next.startsWith("--")) {
+        flags[key] = next;
+        i += 1;
+      } else {
+        flags[key] = "true";
+      }
+    } else {
+      positional.push(token);
+    }
+  }
+  return { cmd, positional, flags };
+}
+
+function loadDotEnvIfExists(): void {
+  const envPath = path.join(process.cwd(), ".env");
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+    if (!(key in process.env)) process.env[key] = val;
+  }
+}
+
+async function main(): Promise<void> {
+  loadDotEnvIfExists();
+  const { cmd, positional, flags } = parseArgs(process.argv.slice(2));
+  const { squads, models } = loadConfigs(process.cwd());
+  const targetRepo = flags.repo ? path.resolve(flags.repo) : process.cwd();
+  const store = new TeamStore(path.join(targetRepo, ".ai-team", "state.db"));
+  const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+
+  try {
+    switch (cmd) {
+      case "run": {
+        const goal = positional.join(" ").trim();
+        if (!goal) throw new Error('Usage: npm run dev -- run "<goal>" --repo <path> --mode <free|manual>');
+        const mode = (flags.mode ?? models.defaultMode) as RunMode;
+        const run = store.createRun(targetRepo, goal, mode, "orchestrator");
+        console.log(`Created ${run.id} (mode=${mode})`);
+        if (mode === "manual") {
+          const packPath = engine.packCurrentStep(run.id);
+          console.log(`Pack: ${packPath}`);
+        } else {
+          const adapter = new GeminiFreeAdapter({
+            maxBackoffRetries: models.maxBackoffRetries,
+            baseBackoffMs: models.baseBackoffMs,
+          });
+          await engine.runAutomatic(run.id, adapter);
+          console.log(`Finished ${run.id}. Check: npm run dev -- status ${run.id} --repo "${targetRepo}"`);
+        }
+        break;
+      }
+      case "pack": {
+        const runId = positional[0];
+        if (!runId) throw new Error("Usage: npm run dev -- pack <runId> --repo <path>");
+        const packPath = engine.packCurrentStep(runId);
+        console.log(`Pack written: ${packPath}`);
+        break;
+      }
+      case "import": {
+        const runId = positional[0];
+        const file = flags.file;
+        if (!runId || !file) throw new Error("Usage: npm run dev -- import <runId> --file <response.json> --repo <path>");
+        const raw = fs.readFileSync(path.resolve(file), "utf8");
+        const handoff = engine.importManualResponse(runId, raw);
+        console.log(`Imported ${handoff.squad} -> status=${handoff.status}, next=${handoff.nextSquad}`);
+        if (handoff.nextSquad !== "done" && handoff.nextSquad !== "human" && handoff.status !== "awaiting_approval") {
+          const nextPack = engine.packCurrentStep(runId);
+          console.log(`Next pack: ${nextPack}`);
+        }
+        break;
+      }
+      case "status": {
+        const runId = positional[0] ?? store.listRuns(1)[0]?.id;
+        if (!runId) {
+          console.log("No runs found.");
+          break;
+        }
+        const summary = store.getRunSummary(runId);
+        if (!summary) throw new Error(`Run not found: ${runId}`);
+        console.log(JSON.stringify(summary, null, 2));
+        break;
+      }
+      case "approve": {
+        const runId = positional[0];
+        const decision = flags.decision as "approved" | "rejected" | undefined;
+        if (!runId || (decision !== "approved" && decision !== "rejected")) {
+          throw new Error("Usage: npm run dev -- approve <runId> --decision <approved|rejected> [--note text] --repo <path>");
+        }
+        const ok = store.decideApproval(runId, decision, flags.note);
+        console.log(ok ? `Approval updated: ${decision}` : "No pending approval found for this run.");
+        break;
+      }
+      case "history": {
+        const limit = Number(flags.limit ?? "20");
+        console.table(
+          store.listRuns(limit).map((r) => ({
+            id: r.id,
+            mode: r.mode,
+            status: r.status,
+            squad: r.current_squad,
+            goal: r.goal,
+          }))
+        );
+        break;
+      }
+      default:
+        console.log("Commands: run | pack | import | status | approve | history");
+    }
+  } finally {
+    store.close();
+  }
+}
+
+main().catch((err) => {
+  console.error("ERROR:", err instanceof Error ? err.message : String(err));
+  process.exit(1);
+});

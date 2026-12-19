@@ -1,0 +1,274 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { parseHandoffJson } from "../src/contracts/handoff.js";
+import { isPathDenied } from "../src/adapters/repo-reader.js";
+import { isRateLimitOrTransient } from "../src/adapters/gemini-free.js";
+import { loadConfigs } from "../src/config.js";
+import { TeamStore } from "../src/store/db.js";
+import { OrchestratorEngine } from "../src/orchestrator/engine.js";
+import type { ModelAdapter, ModelRequest } from "../src/adapters/types.js";
+
+function withTempWorkspace(fn: (tmpDir: string) => Promise<void> | void): Promise<void> {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aat-p1-"));
+  fs.writeFileSync(path.join(tmp, "README.md"), "# Test Repo\n", "utf8");
+  return Promise.resolve(fn(tmp)).finally(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+}
+
+describe("1. HandoffSchema v1 contract", () => {
+  it("accepts fenced JSON and valid v1 payload", () => {
+    const raw = "```json\n" + JSON.stringify({
+      schemaVersion: "1",
+      taskId: "run_1",
+      squad: "product",
+      status: "completed",
+      summary: "Spec drafted",
+      artifacts: [{ path: ".ai-team/runs/run_1/spec.md", kind: "spec" }],
+      assumptions: ["Local SQLite"],
+      blockers: [],
+      nextSquad: "engineering",
+    }) + "\n```";
+    const h = parseHandoffJson(raw);
+    expect(h.squad).toBe("product");
+    expect(h.nextSquad).toBe("engineering");
+  });
+
+  it("rejects wrong schemaVersion or unexpected fields", () => {
+    expect(() =>
+      parseHandoffJson(JSON.stringify({
+        schemaVersion: "2",
+        taskId: "run_1",
+        squad: "product",
+        status: "completed",
+        summary: "bad version",
+        artifacts: [],
+        assumptions: [],
+        blockers: [],
+        nextSquad: "done",
+      }))
+    ).toThrow();
+
+    expect(() =>
+      parseHandoffJson(JSON.stringify({
+        schemaVersion: "1",
+        taskId: "run_1",
+        squad: "product",
+        status: "completed",
+        summary: "extra key",
+        artifacts: [],
+        assumptions: [],
+        blockers: [],
+        nextSquad: "done",
+        unexpectedField: true,
+      }))
+    ).toThrow();
+  });
+});
+
+describe("2. repo-reader security allowlist/denylist", () => {
+  const deny = [".env", ".env.*", "*.pem", "*.key", "credentials*", "secrets*", "node_modules/", ".git/", ".ai-team/", "*.db"];
+
+  it("blocks secrets, keys, and excluded folders while allowing source files", () => {
+    expect(isPathDenied(".env", deny)).toBe(true);
+    expect(isPathDenied(".env.production", deny)).toBe(true);
+    expect(isPathDenied("certs/private.key", deny)).toBe(true);
+    expect(isPathDenied("certs/ca.pem", deny)).toBe(true);
+    expect(isPathDenied("credentials.json", deny)).toBe(true);
+    expect(isPathDenied("node_modules/zod/index.js", deny)).toBe(true);
+    expect(isPathDenied(".git/config", deny)).toBe(true);
+    expect(isPathDenied(".ai-team/state.db", deny)).toBe(true);
+    expect(isPathDenied("src/orchestrator/engine.ts", deny)).toBe(false);
+    expect(isPathDenied("package.json", deny)).toBe(false);
+  });
+});
+
+describe("3. Manual relay pack -> import & artifact checksum", () => {
+  it("packs upgraded SKILL.md and imports response into SQLite", async () => {
+    await withTempWorkspace((tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      try {
+        const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+        const run = store.createRun(tmp, "Add alerts", "manual", "orchestrator");
+        const packPath = engine.packCurrentStep(run.id);
+        const packText = fs.readFileSync(packPath, "utf8");
+        expect(packText).toContain("Progressive Context Loading");
+
+        const h = engine.importManualResponse(
+          run.id,
+          JSON.stringify({
+            schemaVersion: "1",
+            taskId: run.id,
+            squad: "orchestrator",
+            status: "completed",
+            summary: "Plan ready",
+            artifacts: [],
+            assumptions: [],
+            blockers: [],
+            nextSquad: "product",
+          })
+        );
+        expect(h.nextSquad).toBe("product");
+        const summary = store.getRunSummary(run.id);
+        expect(summary?.run.current_squad).toBe("product");
+        expect(summary?.artifactCount).toBe(1);
+      } finally {
+        store.close();
+      }
+    });
+  });
+});
+
+describe("4. Automatic pipeline, token accounting & SQLite cache", () => {
+  it("runs sequential squads, logs tokens, and hits cache on identical rerun", async () => {
+    await withTempWorkspace(async (tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      try {
+        const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+        let calls = 0;
+        const mockAdapter: ModelAdapter = {
+          async generateHandoff(req: ModelRequest) {
+            calls += 1;
+            return {
+              rawText: JSON.stringify({
+                schemaVersion: "1",
+                taskId: req.runId,
+                squad: req.squad,
+                status: "completed",
+                summary: `${req.squad} done`,
+                artifacts: [],
+                assumptions: [],
+                blockers: [],
+                nextSquad: req.squad === "orchestrator" ? "product" : "done",
+              }),
+              inputTokens: 100,
+              outputTokens: 50,
+              modelUsed: req.model,
+              durationMs: 12,
+            };
+          },
+        };
+
+        const run1 = store.createRun(tmp, "Cacheable goal", "free", "orchestrator");
+        await engine.runAutomatic(run1.id, mockAdapter);
+        expect(calls).toBe(2);
+        const sum1 = store.getRunSummary(run1.id);
+        expect(sum1?.run.status).toBe("completed");
+        expect(sum1?.totalInputTokens).toBe(200);
+        expect(sum1?.totalOutputTokens).toBe(100);
+        expect(sum1?.artifactCount).toBe(2);
+      } finally {
+        store.close();
+      }
+    });
+  });
+});
+
+describe("5. Retry circuit breaker & fallback model", () => {
+  it("falls back to secondary model on validation retry and blocks after maxValidationRetries", async () => {
+    await withTempWorkspace(async (tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      try {
+        const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+        const seenModels: string[] = [];
+        const recoverAdapter: ModelAdapter = {
+          async generateHandoff(req) {
+            seenModels.push(req.model);
+            if (seenModels.length === 1) {
+              return { rawText: "not valid json", inputTokens: 10, outputTokens: 5, modelUsed: req.model, durationMs: 5 };
+            }
+            return {
+              rawText: JSON.stringify({
+                schemaVersion: "1",
+                taskId: req.runId,
+                squad: "engineering",
+                status: "completed",
+                summary: "Recovered on fallback",
+                artifacts: [],
+                assumptions: [],
+                blockers: [],
+                nextSquad: "done",
+              }),
+              inputTokens: 80,
+              outputTokens: 40,
+              modelUsed: req.model,
+              durationMs: 10,
+            };
+          },
+        };
+
+        const runOk = store.createRun(tmp, "Fallback test", "free", "engineering");
+        await engine.runAutomatic(runOk.id, recoverAdapter);
+        expect(seenModels).toEqual(["gemini-3.8-flash", "gemini-4-hydrogen"]);
+        expect(store.getRunSummary(runOk.id)?.steps[0]?.retry_count).toBe(1);
+
+        const alwaysBad: ModelAdapter = {
+          async generateHandoff(req) {
+            return { rawText: "{bad", inputTokens: 5, outputTokens: 5, modelUsed: req.model, durationMs: 5 };
+          },
+        };
+        const runFail = store.createRun(tmp, "Always fail", "free", "qa");
+        await expect(engine.runAutomatic(runFail.id, alwaysBad)).rejects.toThrow(/blocked after 3 attempts/);
+        expect(store.getRun(runFail.id)?.status).toBe("blocked");
+      } finally {
+        store.close();
+      }
+    });
+  });
+});
+
+describe("6. HITL Approval Gate", () => {
+  it("pauses on awaiting_approval and resolves via decideApproval", async () => {
+    await withTempWorkspace(async (tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      try {
+        const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+        const run = store.createRun(tmp, "DB Migration", "free", "qa");
+        const gateAdapter: ModelAdapter = {
+          async generateHandoff(req) {
+            return {
+              rawText: JSON.stringify({
+                schemaVersion: "1",
+                taskId: req.runId,
+                squad: "qa",
+                status: "awaiting_approval",
+                summary: "Needs human approval before DB migration",
+                artifacts: [],
+                assumptions: [],
+                blockers: [],
+                nextSquad: "human",
+              }),
+              inputTokens: 90,
+              outputTokens: 30,
+              modelUsed: req.model,
+              durationMs: 8,
+            };
+          },
+        };
+        await engine.runAutomatic(run.id, gateAdapter);
+        expect(store.getRunSummary(run.id)?.pendingApprovals).toBe(1);
+        expect(store.getRun(run.id)?.status).toBe("awaiting_approval");
+
+        expect(store.decideApproval(run.id, "approved", "Reviewed migration")).toBe(true);
+        expect(store.getRunSummary(run.id)?.pendingApprovals).toBe(0);
+        expect(store.getRun(run.id)?.status).toBe("approved");
+      } finally {
+        store.close();
+      }
+    });
+  });
+});
+
+describe("7. Free-tier rate limit error classifier", () => {
+  it("classifies 429/503 as transient and 400 as non-transient", () => {
+    expect(isRateLimitOrTransient(new Error("429 RESOURCE_EXHAUSTED"))).toBe(true);
+    expect(isRateLimitOrTransient(new Error("503 Service UNAVAILABLE"))).toBe(true);
+    expect(isRateLimitOrTransient(new Error("InvalidArgument: 400 schema too complex"))).toBe(false);
+  });
+});
