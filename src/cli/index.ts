@@ -6,6 +6,7 @@ import { loadConfigs } from "../config.js";
 import { GeminiFreeAdapter } from "../adapters/gemini-free.js";
 import { OrchestratorEngine } from "../orchestrator/engine.js";
 import { TeamStore, type RunMode } from "../store/db.js";
+import { createUiServer } from "../ui/server.js";
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
   const targetRepo = flags.repo ? path.resolve(flags.repo) : process.cwd();
   const store = new TeamStore(path.join(targetRepo, ".ai-team", "state.db"));
   const engine = new OrchestratorEngine(TOOL_ROOT, squads, models, store);
+  let keepStoreOpen = false;
 
   try {
     switch (cmd) {
@@ -137,6 +139,24 @@ async function main(): Promise<void> {
         console.log(ok ? `Approval updated: ${decision}` : "No pending approval found for this run.");
         break;
       }
+      case "ui": {
+        const port = Number(flags.port ?? "4173");
+        keepStoreOpen = true;
+        const server = createUiServer(store, targetRepo);
+        server.listen(port, "127.0.0.1", () => {
+          console.log(`AI Agent Team Control Plane running at http://127.0.0.1:${port}`);
+          console.log(`Target repo: ${targetRepo} (Press Ctrl+C to stop)`);
+        });
+        const shutdown = () => {
+          server.close(() => {
+            store.close();
+            process.exit(0);
+          });
+        };
+        process.on("SIGINT", shutdown);
+        process.on("SIGTERM", shutdown);
+        break;
+      }
       case "history": {
         const limit = Number(flags.limit ?? "20");
         console.table(
@@ -152,10 +172,10 @@ async function main(): Promise<void> {
         break;
       }
       default:
-        console.log("Commands: run | resume | pack | import | status | approve | history");
+        console.log("Commands: run | resume | pack | import | status | approve | history | ui");
     }
   } finally {
-    store.close();
+    if (!keepStoreOpen) store.close();
   }
 }
 

@@ -264,6 +264,38 @@ export class TeamStore {
     };
   }
 
+
+  getRunDetail(runId: string): {
+    run: RunRow;
+    steps: Array<StepSummaryRow & { handoff: Handoff; created_at: string }>;
+    artifacts: Array<{ path: string; kind: string; checksum: string }>;
+    approvals: Array<{ id: number; action: string; decision: string; note: string | null; decided_at: string | null }>;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    artifactCount: number;
+    pendingApprovals: number;
+  } | null {
+    const summary = this.getRunSummary(runId);
+    if (!summary) return null;
+    const rawSteps = this.db
+      .prepare(
+        `SELECT squad, model, status, input_tokens, output_tokens, retry_count, duration_ms, handoff_json, created_at
+         FROM steps WHERE run_id = ? ORDER BY id ASC`
+      )
+      .all(runId) as unknown as Array<StepSummaryRow & { handoff_json: string; created_at: string }>;
+    const steps = rawSteps.map(({ handoff_json, ...rest }) => ({
+      ...rest,
+      handoff: JSON.parse(handoff_json) as Handoff,
+    }));
+    const artifacts = this.db
+      .prepare(`SELECT path, kind, checksum FROM artifacts WHERE run_id = ? ORDER BY id ASC`)
+      .all(runId) as unknown as Array<{ path: string; kind: string; checksum: string }>;
+    const approvals = this.db
+      .prepare(`SELECT id, action, decision, note, decided_at FROM approvals WHERE run_id = ? ORDER BY id ASC`)
+      .all(runId) as unknown as Array<{ id: number; action: string; decision: string; note: string | null; decided_at: string | null }>;
+    return { ...summary, steps, artifacts, approvals };
+  }
+
   close(): void {
     this.db.close();
   }

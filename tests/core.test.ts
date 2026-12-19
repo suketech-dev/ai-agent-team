@@ -348,3 +348,73 @@ describe("8. Phase 2A: Extension squads (design/data), presets & focus files", (
     });
   });
 });
+
+describe("9. Phase 2B: Lightweight Web Control Plane HTTP API", () => {
+  it("serves Yaru UI HTML, lists runs, returns run detail, and handles approval endpoint", async () => {
+    const { createUiServer } = await import("../src/ui/server.js");
+    await withTempWorkspace(async (tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+      const run = store.createRun(tmp, "UI Approval Test", "free", "qa", "review", []);
+      await engine.runAutomatic(run.id, {
+        async generateHandoff(req) {
+          return {
+            rawText: JSON.stringify({
+              schemaVersion: "1",
+              taskId: req.runId,
+              squad: "qa",
+              status: "awaiting_approval",
+              summary: "Need UI sign-off",
+              artifacts: [],
+              assumptions: [],
+              blockers: [],
+              nextSquad: "human",
+            }),
+            inputTokens: 42,
+            outputTokens: 18,
+            modelUsed: req.model,
+            durationMs: 7,
+          };
+        },
+      });
+
+      const server = createUiServer(store, tmp);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        const htmlRes = await fetch(`${base}/`);
+        expect(htmlRes.status).toBe(200);
+        const html = await htmlRes.text();
+        expect(html).toContain("#2c001e");
+        expect(html).toContain("#e95420");
+
+        const listRes = await fetch(`${base}/api/runs`);
+        expect(listRes.status).toBe(200);
+        const listData = (await listRes.json()) as { runs: Array<{ id: string }> };
+        expect(listData.runs[0]?.id).toBe(run.id);
+
+        const badRes = await fetch(`${base}/api/runs/${run.id}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision: "invalid" }),
+        });
+        expect(badRes.status).toBe(400);
+
+        const okRes = await fetch(`${base}/api/runs/${run.id}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision: "approved", note: "Approved in UI test" }),
+        });
+        expect(okRes.status).toBe(200);
+        expect(store.getRun(run.id)?.status).toBe("approved");
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        store.close();
+      }
+    });
+  });
+});
