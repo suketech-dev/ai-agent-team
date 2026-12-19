@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -301,6 +302,10 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       expect(html).toContain("captureEditorSelection");
       expect(html).toContain("verifyDrawer");
       expect(html).toContain("revert-patches");
+      const m = html.match(/<script>([\s\S]*)<\/script>/);
+      expect(m?.[1]).toBeTruthy();
+      expect(() => new vm.Script(m![1]!)).not.toThrow();
+      expect(m![1]!).not.toMatch(/let selectedFiles = \[\];\s*activeSelection = null;\s*let activeSelection/);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });

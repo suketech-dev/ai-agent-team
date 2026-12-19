@@ -26,7 +26,6 @@ export function renderStudioClientScript(presetsJson: string): string {
 
     let allFiles = [];
     let selectedFiles = [];
-        activeSelection = null;
     let activeSelection = null;
     let openTabs = [];
     let activeTabKey = null;
@@ -911,6 +910,7 @@ export function renderStudioClientScript(presetsJson: string): string {
         document.getElementById("activeProjectName").textContent = data.current.name;
         document.getElementById("openProjectBtn").title = data.current.path + " (คลิกเพื่อสลับโปรเจกต์)";
         selectedFiles = [];
+        activeSelection = null;
         openTabs = [];
         activeTabKey = null;
         activeRunId = null;
