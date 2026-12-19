@@ -83,12 +83,26 @@ export function runVerifyCommand(
 
   return new Promise((resolve) => {
     const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+    const useProcessGroup = process.platform !== "win32";
     const child = spawn(npmBin, ["run", action], {
       cwd: path.resolve(repoRoot),
       shell: false,
+      detached: useProcessGroup,
       env: buildSafeChildEnv(),
       stdio: ["ignore", "pipe", "pipe"],
     });
+
+    const killProcessTree = (signal: NodeJS.Signals) => {
+      if (useProcessGroup && child.pid) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {}
+      }
+      try {
+        child.kill(signal);
+      } catch {}
+    };
 
     let output = "";
     let timedOut = false;
@@ -112,13 +126,9 @@ export function runVerifyCommand(
     const timer = setTimeout(() => {
       timedOut = true;
       output = appendCapped(output, `\n[timeout after ${timeoutMs}ms]`, maxOutputBytes);
-      try {
-        child.kill("SIGTERM");
-      } catch {}
+      killProcessTree("SIGTERM");
       setTimeout(() => {
-        try {
-          child.kill("SIGKILL");
-        } catch {}
+        killProcessTree("SIGKILL");
         finish(null);
       }, 400);
     }, timeoutMs);

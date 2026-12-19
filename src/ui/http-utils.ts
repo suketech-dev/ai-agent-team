@@ -46,10 +46,14 @@ export const CreateRunBodySchema = z
 
 export function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
-  res.writeHead(status, {
+  const headers: Record<string, string> = {
     "Content-Type": "application/json; charset=utf-8",
     ...SECURITY_HEADERS,
-  });
+  };
+  if (status === 413) {
+    headers["Connection"] = "close";
+  }
+  res.writeHead(status, headers);
   res.end(body);
 }
 
@@ -64,18 +68,42 @@ export function sendHtml(res: http.ServerResponse, html: string): void {
 export function readBody(req: http.IncomingMessage, maxBytes = 16384): Promise<string> {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks: Buffer[] = [];
+
+    const failTooLarge = () => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      req.resume();
+      reject(new Error("Payload too large"));
+    };
+
+    const contentLen = Number(req.headers["content-length"] ?? "0");
+    if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+      failTooLarge();
+      return;
+    }
+
     req.on("data", (chunk: Buffer) => {
+      if (settled) return;
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error("Payload too large"));
-        req.destroy();
+        failTooLarge();
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
 }
 

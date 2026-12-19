@@ -42,6 +42,7 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
   const presets = deps ? Object.keys(deps.squads.presets) : ["core", "fullstack", "data", "review", "code"];
   const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const workspace = new WorkspaceManager(store, targetRepo, toolRoot, deps);
+  let verifyInFlight = false;
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -93,8 +94,17 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 400, { error: "อนุญาตเฉพาะคำสั่ง typecheck, test หรือ build เท่านั้น" });
           return;
         }
-        const result = await runVerifyCommand(workspace.repo, parsed.data.action);
-        sendJson(res, 200, result);
+        if (verifyInFlight) {
+          sendJson(res, 409, { ok: false, error: "กำลังรันคำสั่งตรวจสอบอยู่ กรุณารอให้เสร็จก่อน" });
+          return;
+        }
+        verifyInFlight = true;
+        try {
+          const result = await runVerifyCommand(workspace.repo, parsed.data.action);
+          sendJson(res, 200, result);
+        } finally {
+          verifyInFlight = false;
+        }
         return;
       }
 
@@ -333,7 +343,8 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
 
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
-      sendJson(res, 400, { error: err instanceof Error ? err.message : "Bad request" });
+      const msg = err instanceof Error ? err.message : "Bad request";
+      sendJson(res, msg === "Payload too large" ? 413 : 400, { error: msg });
     }
   });
 

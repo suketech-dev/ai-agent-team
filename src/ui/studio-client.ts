@@ -515,9 +515,6 @@ export function renderStudioClientScript(presetsJson: string): string {
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
             e.preventDefault();
             saveActiveFile();
-          } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
-            e.preventDefault();
-            captureEditorSelection();
           } else if (e.key === "Tab") {
             e.preventDefault();
             const s = ta.selectionStart;
@@ -570,7 +567,7 @@ export function renderStudioClientScript(presetsJson: string): string {
         const key = "file:" + f.path;
         const tab = openTabs.find((t) => t.key === key);
         if (!tab) continue;
-        if (isRevert && f.action === "create") {
+        if ((isRevert && f.action === "create") || (!isRevert && f.action === "delete")) {
           openTabs = openTabs.filter((t) => t.key !== key);
           if (activeTabKey === key) {
             activeTabKey = openTabs.length ? openTabs[openTabs.length - 1].key : null;
@@ -724,8 +721,9 @@ export function renderStudioClientScript(presetsJson: string): string {
       activeRunId = runId;
       if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       const res = await fetch("/api/runs/" + encodeURIComponent(runId));
-      if (!res.ok) return;
+      if (!res.ok || activeRunId !== runId) return;
       const d = await res.json();
+      if (activeRunId !== runId) return;
       const r = d.run;
       const steps = Array.isArray(d.steps) ? d.steps : [];
 
@@ -774,8 +772,9 @@ export function renderStudioClientScript(presetsJson: string): string {
         if (!slot) return;
         try {
           const pr = await fetch("/api/runs/" + encodeURIComponent(runId) + "/patches");
-          if (!pr.ok) return;
+          if (!pr.ok || activeRunId !== runId) return;
           const pd = await pr.json();
+          if (activeRunId !== runId) return;
           if (!pd.count) return;
           const canRevert = Boolean(pd.backup && pd.backup.available);
           const wasReverted = Boolean(pd.backup && pd.backup.revertedAt);

@@ -306,4 +306,56 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("blocks concurrent POST /api/verify with 409 and returns 413 for bodies exceeding readBody maxBytes", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-hardening-"));
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        name: "hardening-test",
+        scripts: {
+          test: "node -e \"setTimeout(() => console.log('DONE_SLOW'), 350)\"",
+        },
+      }),
+      "utf8"
+    );
+    const mockStore = {
+      listRuns: () => [],
+      getRunDetail: () => null,
+      decideApproval: () => false,
+    } as unknown as TeamStore;
+
+    const server = createUiServer(mockStore, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      const firstPromise = fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ action: "test" }),
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      const secondRes = await fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ action: "test" }),
+      });
+      expect(secondRes.status).toBe(409);
+
+      const firstRes = await firstPromise;
+      expect(firstRes.status).toBe(200);
+
+      const hugeRes = await fetch(`${base}/api/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ path: "src/huge.txt", content: "x".repeat(300_000) }),
+      });
+      expect(hugeRes.status).toBe(413);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
