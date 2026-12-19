@@ -1,6 +1,74 @@
+const HIGHLIGHT_PATTERNS: Record<string, { source: string; flags: string }> = {
+  js: {
+    source: [
+      "/\\*[\\s\\S]*?\\*/",
+      "//[^\\n]*",
+      '"(?:\\\\.|[^"\\\\])*"',
+      "'(?:\\\\.|[^'\\\\])*'",
+      "\\b(?:import|export|from|default|const|let|var|function|async|await|return|if|else|for|while|switch|case|break|continue|try|catch|finally|throw|new|class|extends|implements|interface|type|enum|public|private|protected|readonly|as|typeof|instanceof|in|of|void|null|undefined|true|false)\\b",
+      "\\b\\d+(?:\\.\\d+)?\\b",
+      "\\b[A-Z][A-Za-z0-9_]*\\b",
+      "\\b[a-zA-Z_$][A-Za-z0-9_$]*(?=\\s*\\()",
+    ].join("|"),
+    flags: "g",
+  },
+  json: {
+    source: '"(?:\\\\.|[^"\\\\])*"\\s*:|"(?:\\\\.|[^"\\\\])*"|\\b(?:true|false|null)\\b|-?\\b\\d+(?:\\.\\d+)?\\b',
+    flags: "g",
+  },
+  css: {
+    source: [
+      "/\\*[\\s\\S]*?\\*/",
+      '"(?:\\\\.|[^"\\\\])*"',
+      "'(?:\\\\.|[^'\\\\])*'",
+      "#[0-9a-fA-F]{3,8}\\b",
+      "--[a-zA-Z0-9-]+",
+      "\\b\\d+(?:\\.\\d+)?(?:px|rem|em|%|vh|vw|s|ms)?\\b",
+      "@[a-zA-Z-]+",
+      "[a-zA-Z-]+(?=\\s*:)",
+    ].join("|"),
+    flags: "g",
+  },
+  html: {
+    source: [
+      "<!--[\\s\\S]*?-->",
+      "</?[a-zA-Z0-9-]+",
+      "/?>",
+      '"(?:\\\\.|[^"\\\\])*"',
+      "'(?:\\\\.|[^'\\\\])*'",
+      "\\b[a-zA-Z-:]+(?=\\s*=)",
+    ].join("|"),
+    flags: "g",
+  },
+  md: {
+    source: "^#{1,6}\\s[^\\n]*|^\\s*[-*]\\s|\\*\\*[^*]+\\*\\*",
+    flags: "gm",
+  },
+  yaml: {
+    source: [
+      "#[^\\n]*",
+      '"(?:\\\\.|[^"\\\\])*"',
+      "'(?:\\\\.|[^'\\\\])*'",
+      "^[\\t ]*[a-zA-Z0-9_.-]+(?=\\s*:)",
+      "\\b(?:true|false|null)\\b",
+      "\\b\\d+(?:\\.\\d+)?\\b",
+    ].join("|"),
+    flags: "gm",
+  },
+};
+
+const JS_KEYWORDS = new Set([
+  "import","export","from","default","const","let","var","function","async","await",
+  "return","if","else","for","while","switch","case","break","continue","try","catch",
+  "finally","throw","new","class","extends","implements","interface","type","enum",
+  "public","private","protected","readonly","as","typeof","instanceof","in","of","void",
+]);
+
 export function renderStudioClientScript(presetsJson: string): string {
   return `
     const AVAILABLE_PRESETS = ${presetsJson};
+    const HL_PATTERNS = ${JSON.stringify(HIGHLIGHT_PATTERNS)};
+    const JS_KW_SET = new Set(${JSON.stringify(Array.from(JS_KEYWORDS))});
     const STATUS_META = {
       running: { label: "กำลังทำงาน", cls: "b-run" },
       awaiting_approval: { label: "รอตรวจอนุมัติ", cls: "b-warn" },
@@ -165,6 +233,205 @@ export function renderStudioClientScript(presetsJson: string): string {
     }
 
     
+    
+    let inlineEditState = { open: false, path: "", selection: null, runId: null, pollTimer: null, readyPatch: null };
+
+    function detectLang(filePath) {
+      const ext = (String(filePath || "").split(".").pop() || "").toLowerCase();
+      if (["ts", "tsx", "js", "jsx", "mjs", "cjs"].includes(ext)) return "js";
+      if (ext === "json") return "json";
+      if (ext === "css" || ext === "scss") return "css";
+      if (ext === "html" || ext === "htm" || ext === "xml" || ext === "svg") return "html";
+      if (ext === "md" || ext === "markdown") return "md";
+      if (ext === "yaml" || ext === "yml") return "yaml";
+      return "plain";
+    }
+
+    function highlightCode(code, filePath) {
+      const src = String(code == null ? "" : code);
+      const lang = detectLang(filePath);
+      const spec = HL_PATTERNS[lang];
+      if (!spec) return esc(src);
+      const rx = new RegExp(spec.source, spec.flags);
+
+      let out = "";
+      let last = 0;
+      let m;
+      while ((m = rx.exec(src)) !== null) {
+        if (m.index > last) out += esc(src.slice(last, m.index));
+        const tok = m[0];
+        const ch = tok.charAt(0);
+        const isDigit = ch >= "0" && ch <= "9";
+        const isUpper = ch >= "A" && ch <= "Z";
+        let cls = "";
+        if (lang === "js") {
+          if (tok.startsWith("//") || tok.startsWith("/*")) cls = "tok-com";
+          else if (ch === '"' || ch === "'") cls = "tok-str";
+          else if (isDigit || tok === "true" || tok === "false" || tok === "null" || tok === "undefined") cls = "tok-num";
+          else if (JS_KW_SET.has(tok)) cls = "tok-kw";
+          else if (isUpper) cls = "tok-type";
+          else cls = "tok-fn";
+        } else if (lang === "json") {
+          if (tok.endsWith(":")) cls = "tok-fn";
+          else if (ch === '"') cls = "tok-str";
+          else cls = "tok-num";
+        } else if (lang === "css") {
+          if (tok.startsWith("/*")) cls = "tok-com";
+          else if (ch === '"' || ch === "'") cls = "tok-str";
+          else if (ch === "@") cls = "tok-kw";
+          else if (ch === "#" || isDigit) cls = "tok-num";
+          else if (tok.startsWith("--")) cls = "tok-type";
+          else cls = "tok-fn";
+        } else if (lang === "html") {
+          if (tok.startsWith("<!--")) cls = "tok-com";
+          else if (ch === "<" || tok.endsWith(">")) cls = "tok-type";
+          else if (ch === '"' || ch === "'") cls = "tok-str";
+          else cls = "tok-fn";
+        } else if (lang === "md") {
+          if (ch === "#") cls = "tok-kw";
+          else if (tok.startsWith("**")) cls = "tok-fn";
+          else cls = "tok-num";
+        } else if (lang === "yaml") {
+          if (ch === "#") cls = "tok-com";
+          else if (ch === '"' || ch === "'") cls = "tok-str";
+          else if (isDigit || tok === "true" || tok === "false" || tok === "null") cls = "tok-num";
+          else cls = "tok-fn";
+        }
+        out += cls ? ('<span class="' + cls + '">' + esc(tok) + '</span>') : esc(tok);
+        last = rx.lastIndex;
+        if (m.index === rx.lastIndex) rx.lastIndex += 1;
+      }
+      if (last < src.length) out += esc(src.slice(last));
+      return out;
+    }
+
+    function closeInlineEdit() {
+      if (inlineEditState.pollTimer) {
+        clearTimeout(inlineEditState.pollTimer);
+        inlineEditState.pollTimer = null;
+      }
+      inlineEditState = { open: false, path: "", selection: null, runId: null, pollTimer: null, readyPatch: null };
+      const bar = document.getElementById("inlineEditBar");
+      const diffWrap = document.getElementById("ieDiffWrap");
+      const footer = document.getElementById("ieFooter");
+      if (bar) bar.classList.remove("open");
+      if (diffWrap) { diffWrap.classList.remove("show"); diffWrap.innerHTML = ""; }
+      if (footer) footer.classList.remove("show");
+    }
+
+    function openInlineEdit() {
+      const tab = openTabs.find((t) => t.key === activeTabKey && t.kind === "file");
+      if (!tab) return;
+      const ta = document.getElementById("codeTextarea");
+      const sel = ta ? computeLineSelection(ta.value, ta.selectionStart, ta.selectionEnd) : null;
+      closeInlineEdit();
+      inlineEditState.open = true;
+      inlineEditState.path = tab.path;
+      inlineEditState.selection = sel;
+      const bar = document.getElementById("inlineEditBar");
+      const scopeEl = document.getElementById("ieScope");
+      const inp = document.getElementById("ieInput");
+      if (scopeEl) {
+        scopeEl.textContent = sel ? (tab.path + " • L" + sel.startLine + "-" + sel.endLine) : (tab.path + " • ทั้งไฟล์");
+      }
+      if (bar) bar.classList.add("open");
+      if (inp) { inp.value = ""; inp.focus(); }
+    }
+
+    async function pollInlineEditRun(runId) {
+      if (!inlineEditState.open || inlineEditState.runId !== runId) return;
+      const statusEl = document.getElementById("ieStatus");
+      const diffWrap = document.getElementById("ieDiffWrap");
+      const footer = document.getElementById("ieFooter");
+      const acceptBtn = document.getElementById("ieAcceptBtn");
+      try {
+        const res = await fetch("/api/runs/" + encodeURIComponent(runId));
+        if (!res.ok || !inlineEditState.open || inlineEditState.runId !== runId) return;
+        const d = await res.json();
+        const st = d.run && d.run.status;
+        if (st === "running") {
+          if (statusEl) statusEl.textContent = "กำลังสร้าง Inline Diff (" + ((d.run && d.run.current_squad) || "engineering") + ")...";
+          inlineEditState.pollTimer = setTimeout(() => pollInlineEditRun(runId), 1100);
+          return;
+        }
+        const pr = await fetch("/api/runs/" + encodeURIComponent(runId) + "/patches");
+        if (!pr.ok || !inlineEditState.open || inlineEditState.runId !== runId) return;
+        const pd = await pr.json();
+        inlineEditState.readyPatch = pd;
+        if (pd.count > 0 && diffWrap) {
+          diffWrap.innerHTML = pd.items.map((it) =>
+            '<div style="margin-bottom:8px;"><div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;"><code>' + esc(it.path) + '</code> — ' + esc(it.reason) + '</div>' +
+            (it.error ? ('<div style="color:var(--err);">' + esc(it.error) + '</div>') : ('<div class="diff-box">' + renderDiffLines(it.diff) + '</div>')) +
+            '</div>'
+          ).join("");
+          diffWrap.classList.add("show");
+          if (footer) footer.classList.add("show");
+          if (acceptBtn) acceptBtn.disabled = !pd.ok;
+          if (statusEl) statusEl.textContent = pd.ok ? ("พร้อม Accept (" + pd.count + " ไฟล์)") : "Patch มีข้อผิดพลาด";
+        } else {
+          if (footer) footer.classList.add("show");
+          if (acceptBtn) acceptBtn.disabled = true;
+          if (statusEl) statusEl.textContent = "งานเสร็จแล้วแต่ไม่มี patches[] (ดูรายละเอียดฝั่งขวา)";
+        }
+        loadRunDetail(runId);
+      } catch {
+        if (statusEl) statusEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้";
+      }
+    }
+
+    async function submitInlineEdit() {
+      const inp = document.getElementById("ieInput");
+      const runBtn = document.getElementById("ieRunBtn");
+      const statusEl = document.getElementById("ieStatus");
+      const footer = document.getElementById("ieFooter");
+      const acceptBtn = document.getElementById("ieAcceptBtn");
+      if (!inp || !inlineEditState.open) return;
+      const instruction = inp.value.trim();
+      if (!instruction) return;
+      const fence = String.fromCharCode(96).repeat(3);
+      const nl = String.fromCharCode(10);
+      let goal = "[Inline Edit: " + inlineEditState.path + "] " + instruction + nl + "สร้าง patches[] เฉพาะจุดที่ต้องแก้ในไฟล์นี้โดยไม่เปลี่ยนส่วนอื่น";
+      if (inlineEditState.selection) {
+        const sel = inlineEditState.selection;
+        goal += nl + nl + "[Target Lines L" + sel.startLine + "-" + sel.endLine + "]" + nl + fence + nl + sel.text + nl + fence;
+      }
+      if (runBtn) runBtn.disabled = true;
+      if (footer) footer.classList.add("show");
+      if (acceptBtn) acceptBtn.disabled = true;
+      if (statusEl) statusEl.textContent = "กำลังส่งคำสั่ง Inline Edit...";
+      try {
+        const res = await fetch("/api/runs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            goal: goal.slice(0, 3950),
+            preset: AVAILABLE_PRESETS.includes("code") ? "code" : "core",
+            mode: document.getElementById("modeSelect").value,
+            focusFiles: [inlineEditState.path]
+          })
+        });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok && (d.runId || d.id)) {
+          inlineEditState.runId = d.runId || d.id;
+          pollInlineEditRun(inlineEditState.runId);
+        } else {
+          if (statusEl) statusEl.textContent = "ไม่สำเร็จ: " + (d.error || res.status);
+        }
+      } catch {
+        if (statusEl) statusEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้";
+      } finally {
+        if (runBtn) runBtn.disabled = false;
+      }
+    }
+
+    async function acceptInlineEdit() {
+      if (!inlineEditState.open || !inlineEditState.runId) return;
+      const acceptBtn = document.getElementById("ieAcceptBtn");
+      const statusEl = document.getElementById("ieStatus");
+      await runApplyPatches(inlineEditState.runId, acceptBtn, statusEl);
+      closeInlineEdit();
+    }
+
     function computeLineSelection(fullText, startIdx, endIdx) {
       if (startIdx == null || endIdx == null || endIdx <= startIdx) return null;
       const beforeStart = fullText.slice(0, startIdx);
@@ -455,7 +722,9 @@ export function renderStudioClientScript(presetsJson: string): string {
       const saveBtn = document.getElementById("saveFileBtn");
       const attachBtn = document.getElementById("attachActiveBtn");
       const selBtn = document.getElementById("sendSelectionBtn");
+      const ieBtn = document.getElementById("inlineEditBtn");
       if (selBtn) selBtn.style.display = "none";
+      if (ieBtn) ieBtn.style.display = "none";
       const tab = openTabs.find((t) => t.key === activeTabKey);
 
       if (!tab) {
@@ -495,17 +764,27 @@ export function renderStudioClientScript(presetsJson: string): string {
         attachBtn.onclick = () => {
           if (!selectedFiles.includes(tab.path)) toggleContextFile(tab.path);
         };
-        body.innerHTML = '<div class="code-wrap"><div class="gutter" id="codeGutter"></div><textarea class="code-editor" id="codeTextarea" aria-label="ตัวแก้ไขโค้ด" spellcheck="false"></textarea></div>';
+        if (ieBtn) { ieBtn.style.display = ""; ieBtn.onclick = openInlineEdit; }
+        body.innerHTML = '<div class="code-wrap"><div class="gutter" id="codeGutter"></div><div class="code-stage"><pre class="code-highlight" id="codeHighlight" aria-hidden="true"></pre><textarea class="code-editor" id="codeTextarea" aria-label="ตัวแก้ไขโค้ด" spellcheck="false"></textarea></div></div>';
         const gutter = document.getElementById("codeGutter");
+        const hi = document.getElementById("codeHighlight");
         const ta = document.getElementById("codeTextarea");
+        const syncHighlight = () => {
+          if (hi) hi.innerHTML = highlightCode(ta.value, tab.path) + String.fromCharCode(10);
+        };
         ta.value = tab.content;
         updateLineNumbers(tab.content, gutter);
+        syncHighlight();
         ta.addEventListener("input", () => {
           tab.content = ta.value;
           updateLineNumbers(ta.value, gutter);
+          syncHighlight();
           renderTabs();
         });
-        ta.addEventListener("scroll", () => { gutter.scrollTop = ta.scrollTop; });
+        ta.addEventListener("scroll", () => {
+          gutter.scrollTop = ta.scrollTop;
+          if (hi) { hi.scrollTop = ta.scrollTop; hi.scrollLeft = ta.scrollLeft; }
+        });
         ta.addEventListener("select", updateSelectionButton);
         ta.addEventListener("keyup", updateSelectionButton);
         ta.addEventListener("mouseup", updateSelectionButton);
@@ -521,6 +800,7 @@ export function renderStudioClientScript(presetsJson: string): string {
             ta.value = ta.value.slice(0, s) + "  " + ta.value.slice(en);
             ta.selectionStart = ta.selectionEnd = s + 2;
             tab.content = ta.value;
+            syncHighlight();
             renderTabs();
           }
         });
@@ -973,8 +1253,15 @@ export function renderStudioClientScript(presetsJson: string): string {
     document.getElementById("dockThemeBtn").onclick = () => document.body.classList.toggle("light");
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (inlineEditState.open) { closeInlineEdit(); return; }
         const modal = document.getElementById("projectModal");
         if (modal && modal.classList.contains("open")) modal.classList.remove("open");
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openInlineEdit();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && inlineEditState.open && inlineEditState.readyPatch && inlineEditState.readyPatch.ok) {
+        e.preventDefault();
+        acceptInlineEdit();
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") {
         e.preventDefault();
         const search = document.getElementById("treeSearch");
@@ -1009,6 +1296,20 @@ export function renderStudioClientScript(presetsJson: string): string {
         const dr = document.getElementById("verifyDrawer");
         if (dr) setVerifyDrawerOpen(dr.classList.contains("collapsed"));
       }
+    });
+
+    const ieRunBtnEl = document.getElementById("ieRunBtn");
+    if (ieRunBtnEl) ieRunBtnEl.onclick = submitInlineEdit;
+    const ieCloseBtnEl = document.getElementById("ieCloseBtn");
+    if (ieCloseBtnEl) ieCloseBtnEl.onclick = closeInlineEdit;
+    const ieRejectBtnEl = document.getElementById("ieRejectBtn");
+    if (ieRejectBtnEl) ieRejectBtnEl.onclick = closeInlineEdit;
+    const ieAcceptBtnEl = document.getElementById("ieAcceptBtn");
+    if (ieAcceptBtnEl) ieAcceptBtnEl.onclick = acceptInlineEdit;
+    const ieInpEl = document.getElementById("ieInput");
+    if (ieInpEl) ieInpEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitInlineEdit(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeInlineEdit(); }
     });
 
     renderFileChips();

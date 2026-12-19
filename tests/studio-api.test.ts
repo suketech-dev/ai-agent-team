@@ -302,6 +302,10 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       expect(html).toContain("captureEditorSelection");
       expect(html).toContain("verifyDrawer");
       expect(html).toContain("revert-patches");
+      expect(html).toContain("inlineEditBar");
+      expect(html).toContain("code-highlight");
+      expect(html).toContain("highlightCode");
+      expect(html).toContain("openInlineEdit");
       const m = html.match(/<script>([\s\S]*)<\/script>/);
       expect(m?.[1]).toBeTruthy();
       expect(() => new vm.Script(m![1]!)).not.toThrow();
@@ -358,6 +362,64 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
         body: JSON.stringify({ path: "src/huge.txt", content: "x".repeat(300_000) }),
       });
       expect(hugeRes.status).toBe(413);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("highlights TypeScript/JSON safely and escapes XSS tags in studio client script", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-hl-"));
+    const mockStore = {
+      listRuns: () => [],
+      getRunDetail: () => null,
+      decideApproval: () => false,
+    } as unknown as TeamStore;
+
+    const server = createUiServer(mockStore, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const html = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+      const m = html.match(/<script>([\s\S]*)<\/script>/);
+      expect(m?.[1]).toBeTruthy();
+
+      const stubEl = () => ({
+        style: {},
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        addEventListener() {},
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        focus() {},
+        select() {},
+        innerHTML: "",
+        textContent: "",
+        value: "",
+      });
+      const sandbox: Record<string, unknown> = {
+        document: {
+          getElementById: () => stubEl(),
+          querySelectorAll: () => [],
+          addEventListener() {},
+          body: { classList: { toggle() {} } },
+        },
+        window: { confirm: () => true },
+        fetch: async () => ({ ok: false, json: async () => ({}) }),
+        setTimeout: () => 0,
+        clearTimeout() {},
+      };
+      vm.runInNewContext(m![1]! + "\nthis.__highlightCode = highlightCode;", sandbox);
+      const hl = sandbox.__highlightCode as (code: string, path: string) => string;
+
+      const tsOut = hl('const x = "<script>alert(1)</script>";', "app.ts");
+      expect(tsOut).toContain('class="tok-kw"');
+      expect(tsOut).toContain('class="tok-str"');
+      expect(tsOut).toContain("&lt;script&gt;");
+      expect(tsOut).not.toContain("<script>");
+
+      const jsonOut = hl('{"ok": true, "n": 42}', "data.json");
+      expect(jsonOut).toContain('class="tok-fn"');
+      expect(jsonOut).toContain('class="tok-num"');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });

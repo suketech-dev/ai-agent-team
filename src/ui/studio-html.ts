@@ -54,6 +54,7 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
         <div class="tabs" id="editorTabs" role="tablist"></div>
         <div class="editor-actions">
           <span class="save-status" id="saveStatus"></span>
+          <button type="button" class="btn-ghost" id="inlineEditBtn" style="display:none;" title="แก้ไขโค้ดตรงนี้แบบ Inline (&#x2318;K)">&#x2728; &#x2318;K</button>
           <button type="button" class="btn-ghost" id="sendSelectionBtn" style="display:none;" title="ส่งโค้ดที่ไฮไลต์ให้ AI (&#x2318;L)">&#x2702; ส่งที่เลือก (&#x2318;L)</button>
           <button type="button" class="btn-ghost" id="attachActiveBtn" style="display:none;" title="แนบไฟล์นี้ให้ AI">+ @Context</button>
           <button type="button" class="btn-primary" id="saveFileBtn" style="display:none;">บันทึก (&#x2318;S)</button>
@@ -61,6 +62,25 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
       </div>
       <div class="breadcrumb" id="editorBreadcrumb" style="display:none;"></div>
       <div class="editor-body" id="editorBody"></div>
+      <div class="inline-edit-bar" id="inlineEditBar" role="dialog" aria-label="Inline Edit (Cmd+K)">
+        <div class="ie-head">
+          <span>&#x2728; Inline Edit (&#x2318;K)</span>
+          <span class="ie-scope" id="ieScope"></span>
+        </div>
+        <div class="ie-row">
+          <input class="ie-input" id="ieInput" aria-label="คำสั่งแก้ไขโค้ดแบบ Inline" placeholder="พิมพ์คำสั่งแก้โค้ดตรงนี้... (Enter เพื่อรัน, Esc ปิด)" />
+          <button type="button" class="btn-primary" id="ieRunBtn">แก้โค้ด &#x21b5;</button>
+          <button type="button" class="btn-ghost" id="ieCloseBtn">ปิด</button>
+        </div>
+        <div class="ie-diff-wrap" id="ieDiffWrap"></div>
+        <div class="ie-footer" id="ieFooter">
+          <span id="ieStatus" style="color:var(--muted);"></span>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-ghost" id="ieRejectBtn">Reject (Esc)</button>
+            <button type="button" class="btn-primary" id="ieAcceptBtn">Accept (&#x2318;&#x21b5;)</button>
+          </div>
+        </div>
+      </div>
 
       <section class="verify-drawer collapsed" id="verifyDrawer" aria-label="Verify Terminal">
         <div class="term-head">
