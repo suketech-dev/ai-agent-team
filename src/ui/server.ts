@@ -1,3 +1,4 @@
+import { commitGitChanges, getGitDiff, getGitStatus } from "../adapters/git-panel.js";
 import { searchRepoFiles } from "../adapters/repo-search.js";
 import fs from "node:fs";
 import http from "node:http";
@@ -25,6 +26,7 @@ import {
   isAllowedLocalOrigin,
   readBody,
   CreateFileBodySchema,
+  GitCommitBodySchema,
   RenameFileBodySchema,
   SaveFileBodySchema,
   sendHtml,
@@ -343,6 +345,39 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
         }
         fs.unlinkSync(safe.absPath);
         sendJson(res, 200, { ok: true, path: safe.relPosix });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/git/status") {
+        const status = await getGitStatus(workspace.repo);
+        sendJson(res, 200, status);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/git/diff") {
+        const relPath = url.searchParams.get("path") || undefined;
+        const diffRes = await getGitDiff(workspace.repo, relPath);
+        if (!diffRes.ok) {
+          sendJson(res, diffRes.statusCode ?? 400, { error: diffRes.error || "ไม่สามารถดึง git diff ได้" });
+          return;
+        }
+        sendJson(res, 200, diffRes);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/git/commit") {
+        const raw = await readBody(req, 32 * 1024);
+        const parsed = GitCommitBodySchema.safeParse(JSON.parse(raw || "{}"));
+        if (!parsed.success) {
+          sendJson(res, 400, { error: "กรุณาระบุข้อความ Commit (1–200 ตัวอักษร)" });
+          return;
+        }
+        const commitRes = await commitGitChanges(workspace.repo, parsed.data.message, parsed.data.files);
+        if (!commitRes.ok) {
+          sendJson(res, commitRes.statusCode ?? 409, { ok: false, error: commitRes.error });
+          return;
+        }
+        sendJson(res, 200, commitRes);
         return;
       }
 

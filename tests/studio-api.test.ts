@@ -593,4 +593,93 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  it("serves Git status, per-file diff, and safe commit via /api/git/* with CSRF and denylist guards", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-team-git-"));
+    execFileSync("git", ["init"], { cwd: tmpDir });
+    execFileSync("git", ["config", "user.name", "Test Bot"], { cwd: tmpDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpDir });
+    fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "src", "demo.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "src/demo.ts"], { cwd: tmpDir });
+    execFileSync("git", ["commit", "-m", "initial"], { cwd: tmpDir });
+
+    fs.writeFileSync(path.join(tmpDir, "src", "demo.ts"), "export const v = 2;\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, ".env"), "SECRET=topsecret\n", "utf8");
+
+    const store = {} as unknown as TeamStore;
+    const server = createUiServer(store, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const stRes = await fetch(`${base}/api/git/status`);
+      expect(stRes.status).toBe(200);
+      const stData = (await stRes.json()) as { isRepo: boolean; files: Array<{ path: string; status: string }> };
+      expect(stData.isRepo).toBe(true);
+      expect(stData.files.some((f) => f.path === "src/demo.ts")).toBe(true);
+      expect(stData.files.some((f) => f.path === ".env")).toBe(false);
+
+      const diffRes = await fetch(`${base}/api/git/diff?path=src/demo.ts`);
+      expect(diffRes.status).toBe(200);
+      const diffData = (await diffRes.json()) as { diff: string };
+      expect(diffData.diff).toContain("+export const v = 2;");
+
+      const denyDiff = await fetch(`${base}/api/git/diff?path=.env`);
+      expect(denyDiff.status).toBe(403);
+
+      const csrfCommit = await fetch(`${base}/api/git/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+        body: JSON.stringify({ message: "feat: bump v" }),
+      });
+      expect(csrfCommit.status).toBe(403);
+
+      const commitRes = await fetch(`${base}/api/git/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ message: "feat: bump v" }),
+      });
+      expect(commitRes.status).toBe(200);
+      const commitData = (await commitRes.json()) as { ok: boolean; commitHash: string };
+      expect(commitData.ok).toBe(true);
+      expect(commitData.commitHash.length).toBeGreaterThan(3);
+
+      const stAfter = await fetch(`${base}/api/git/status`);
+      const stAfterData = (await stAfter.json()) as { files: Array<{ path: string }> };
+      expect(stAfterData.files.some((f) => f.path === "src/demo.ts")).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("renders Phase C4 Source Control (Git Panel) UI hooks with valid client JS", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-team-c4-ui-"));
+    const store = {} as unknown as TeamStore;
+    const server = createUiServer(store, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const htmlRes = await fetch(`${base}/`);
+      const html = await htmlRes.text();
+      expect(html).toContain('data-exp-tab="git"');
+      expect(html).toContain('id="gitPane"');
+      expect(html).toContain('id="gitCommitMsg"');
+      expect(html).toContain('id="gitCommitBtn"');
+      expect(html).toContain('id="gitFileList"');
+
+      const m = html.match(/<script>([\s\S]*)<\/script>/);
+      expect(m?.[1]).toBeTruthy();
+      expect(() => new vm.Script(m![1]!)).not.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

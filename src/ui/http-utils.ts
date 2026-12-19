@@ -30,6 +30,13 @@ export const RenameFileBodySchema = z
   })
   .strict();
 
+export const GitCommitBodySchema = z
+  .object({
+    message: z.string().trim().min(1).max(200),
+    files: z.array(z.string().trim().min(1).max(300)).max(200).optional(),
+  })
+  .strict();
+
 export const SwitchProjectBodySchema = z
   .object({
     path: z.string().trim().min(1).max(1000),

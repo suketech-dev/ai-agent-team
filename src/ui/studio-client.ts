@@ -1832,6 +1832,166 @@ export function renderStudioClientScript(presetsJson: string): string {
       }
     });
 
+    async function openGitDiffPreview(filePath) {
+      const body = document.getElementById("editorBody");
+      const crumb = document.getElementById("editorBreadcrumb");
+      if (!body) return;
+      try {
+        const res = await fetch("/api/git/diff?path=" + encodeURIComponent(filePath));
+        const data = await res.json();
+        if (!res.ok) {
+          window.alert(data.error || "ดึง Git Diff ไม่สำเร็จ");
+          return;
+        }
+        if (crumb) {
+          crumb.style.display = "block";
+          crumb.textContent = "Git Diff: " + filePath;
+        }
+        const diffHtml = data.diff
+          ? renderDiffLines(data.diff)
+          : '<div style="color:var(--muted);font-size:13px;">ไม่มีความเปลี่ยนแปลงในไฟล์นี้</div>';
+        body.innerHTML =
+          '<div class="diff-view-wrap">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
+              '<strong>Git Diff — ' + esc(filePath) + '</strong>' +
+              '<button type="button" class="btn-ghost" id="gitOpenFileBtn">เปิดไฟล์แก้ไข</button>' +
+            '</div>' +
+            '<div class="diff-box">' + diffHtml + '</div>' +
+          '</div>';
+        const openBtn = document.getElementById("gitOpenFileBtn");
+        if (openBtn) openBtn.onclick = () => openFileTab(filePath);
+      } catch {
+        window.alert("เกิดข้อผิดพลาดระหว่างโหลด Git Diff");
+      }
+    }
+
+    async function loadGitStatus() {
+      const listEl = document.getElementById("gitFileList");
+      const badgeEl = document.getElementById("gitCountBadge");
+      const msgEl = document.getElementById("gitMsg");
+      const branchEl = document.getElementById("sbBranch");
+      try {
+        const res = await fetch("/api/git/status");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (branchEl && data.branch) branchEl.textContent = "\u2387 " + data.branch;
+        const count = Array.isArray(data.files) ? data.files.length : 0;
+        if (badgeEl) {
+          badgeEl.textContent = String(count);
+          badgeEl.style.display = count > 0 ? "inline-block" : "none";
+        }
+        if (!listEl) return;
+        if (!data.isRepo) {
+          listEl.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--muted);">โปรเจกต์นี้ยังไม่ได้เริ่มต้น Git</div>';
+          return;
+        }
+        if (count === 0) {
+          listEl.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--muted);">Working tree สะอาด ไม่มีไฟล์ค้าง Commit</div>';
+          return;
+        }
+        listEl.innerHTML = data.files
+          .map((f, idx) => {
+            const stCls = f.status === "?" ? "st-U" : ("st-" + f.status);
+            return '<button type="button" class="git-item" data-git-idx="' + idx + '" title="คลิกเพื่อดู Git Diff">' +
+              '<span class="git-st ' + esc(stCls) + '">' + esc(f.status) + '</span>' +
+              '<span class="git-path">' + esc(f.path) + '</span>' +
+            '</button>';
+          })
+          .join("");
+        listEl.querySelectorAll(".git-item").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const f = data.files[Number(btn.getAttribute("data-git-idx"))];
+            if (f) openGitDiffPreview(f.path);
+          });
+        });
+        if (msgEl && !msgEl.textContent) {
+          msgEl.textContent = "พบ " + count + " ไฟล์ที่เปลี่ยนแปลง";
+        }
+      } catch {
+        if (listEl) listEl.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--muted);">โหลดสถานะ Git ไม่สำเร็จ</div>';
+      }
+    }
+
+    async function runGitCommit() {
+      const inp = document.getElementById("gitCommitMsg");
+      const btn = document.getElementById("gitCommitBtn");
+      const msgEl = document.getElementById("gitMsg");
+      if (!inp || !btn || !msgEl) return;
+      const message = inp.value.trim();
+      if (!message) {
+        msgEl.textContent = "กรุณาพิมพ์ข้อความ Commit ก่อน";
+        inp.focus();
+        return;
+      }
+      btn.disabled = true;
+      msgEl.textContent = "กำลัง Commit...";
+      try {
+        const res = await fetch("/api/git/commit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          msgEl.textContent = data.error || "Commit ไม่สำเร็จ";
+        } else {
+          inp.value = "";
+          msgEl.textContent = "Commit สำเร็จ (" + (data.commitHash || "ok") + ")";
+          await loadGitStatus();
+          loadWorkspaceStatus();
+        }
+      } catch {
+        msgEl.textContent = "เกิดข้อผิดพลาดระหว่าง Commit";
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    const _origSetExplorerTabC4 = setExplorerTab;
+    setExplorerTab = function (tab) {
+      _origSetExplorerTabC4(tab);
+      const gitEl = document.getElementById("gitPane");
+      if (gitEl) gitEl.classList.toggle("active", tab === "git");
+      if (tab === "git") loadGitStatus();
+    };
+
+    const _origSwitchProjectC4 = switchProject;
+    switchProject = async function (nextPath) {
+      await _origSwitchProjectC4(nextPath);
+      loadGitStatus();
+    };
+
+    const _origSaveActiveFileC4 = saveActiveFile;
+    saveActiveFile = async function () {
+      await _origSaveActiveFileC4();
+      loadGitStatus();
+    };
+
+    const gitCommitBtnEl = document.getElementById("gitCommitBtn");
+    if (gitCommitBtnEl) gitCommitBtnEl.onclick = runGitCommit;
+    const gitRefreshBtnEl = document.getElementById("gitRefreshBtn");
+    if (gitRefreshBtnEl) gitRefreshBtnEl.onclick = () => {
+      const msgEl = document.getElementById("gitMsg");
+      if (msgEl) msgEl.textContent = "";
+      loadGitStatus();
+    };
+    const gitMsgInpEl = document.getElementById("gitCommitMsg");
+    if (gitMsgInpEl) {
+      gitMsgInpEl.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          runGitCommit();
+        }
+      });
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "g" || e.key === "G")) {
+        e.preventDefault();
+        setExplorerTab("git");
+      }
+    });
+
     initPaneResizers();
     renderFileChips();
     renderEditor();
@@ -1839,5 +1999,6 @@ export function renderStudioClientScript(presetsJson: string): string {
     loadProjectFiles();
     loadVerifyScripts();
     loadWorkspaceStatus();
+    loadGitStatus();
   `;
 }

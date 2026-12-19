@@ -52,6 +52,7 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
       <div class="exp-tabs" role="tablist" aria-label="โหมดแถบซ้าย">
         <button type="button" role="tab" aria-selected="true" class="exp-tab active" data-exp-tab="files">Files</button>
         <button type="button" role="tab" aria-selected="false" class="exp-tab" data-exp-tab="search" title="ค้นหาทั้งโปรเจกต์ (&#x21e7;&#x2318;F)">Search</button>
+        <button type="button" role="tab" aria-selected="false" class="exp-tab" data-exp-tab="git" title="Source Control (&#x21e7;&#x2318;G)">Git<span class="git-badge" id="gitCountBadge" style="display:none;">0</span></button>
       </div>
       <div class="tree-list" id="treeList"></div>
       <div class="gsearch-pane" id="globalSearchPane" aria-label="Global Search in Files">
@@ -61,6 +62,17 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
         </div>
         <div class="gsearch-meta" id="globalSearchMeta">กด &#x21e7;&#x2318;F แล้วพิมพ์คำที่ต้องการค้นหา</div>
         <div class="gsearch-results" id="globalSearchResults"></div>
+      </div>
+      <div class="git-pane" id="gitPane" aria-label="Source Control">
+        <div class="git-commit-box">
+          <textarea class="git-commit-input" id="gitCommitMsg" aria-label="ข้อความ Commit" placeholder="ข้อความ Commit (เช่น feat: เพิ่มฟีเจอร์ใหม่)"></textarea>
+          <div class="git-commit-actions">
+            <button type="button" class="btn-primary" id="gitCommitBtn">Commit ทั้งหมด</button>
+            <button type="button" class="btn-ghost" id="gitRefreshBtn" title="รีเฟรชสถานะ Git">&#x21bb;</button>
+          </div>
+          <div class="git-msg" id="gitMsg"></div>
+        </div>
+        <div class="git-list" id="gitFileList"></div>
       </div>
     </aside>
     <div class="pane-resizer" id="leftResizer" role="separator" aria-orientation="vertical" aria-label="ปรับขนาดแถบ Explorer" tabindex="0" title="ลากเพื่อปรับขนาด (ดับเบิลคลิกเพื่อรีเซ็ต)"></div>

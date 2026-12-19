@@ -1091,4 +1091,106 @@ export const STUDIO_STYLES = `
       text-overflow: ellipsis;
     }
 
+    .git-badge {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 10px;
+      line-height: 15px;
+      vertical-align: middle;
+    }
+    .git-pane {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .git-pane.active { display: flex; }
+    .git-commit-box {
+      padding: 8px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .git-commit-input {
+      width: 100%;
+      min-height: 54px;
+      resize: vertical;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+    .git-commit-input:focus { border-color: var(--accent); }
+    .git-commit-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .git-commit-actions .btn-primary { flex: 1; }
+    .git-msg {
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 15px;
+    }
+    .git-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .git-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+    }
+    .git-item:hover {
+      background: var(--bg-surface-2);
+      border-color: var(--border);
+    }
+    .git-st {
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: var(--bg-surface-2);
+      color: var(--accent);
+    }
+    .git-st.st-M { color: #f59e0b; }
+    .git-st.st-A, .git-st.st-U { color: #10b981; }
+    .git-st.st-D { color: #ef4444; }
+    .git-path {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
 `;
