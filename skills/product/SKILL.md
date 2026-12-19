@@ -21,3 +21,7 @@ Convert the goal and repo context into a tight, unambiguous, testable specificat
 - Return strict JSON with `schemaVersion: "1"`, `squad: "product"`.
 - Target artifact kind: `"spec"`.
 - Default `nextSquad`: `"engineering"` (or `"human"` if blocking product decisions remain).
+
+## Output Language
+- Write all human-readable fields (`summary`, `assumptions`, `artifacts[].summary`, `risks`, `nextActions`, `approvalReason`) in clear, concise Thai.
+- Keep JSON keys, enum values, file paths, code identifiers, and standard technical terms in English so the HandoffSchema contract remains valid.

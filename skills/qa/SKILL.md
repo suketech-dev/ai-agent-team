@@ -25,3 +25,7 @@ Act as the final quality, security, and release gatekeeper before any work is ma
 - Target artifact kind: `"test_plan"`.
 - Set `status: "needs_revision"` and `nextSquad: "engineering"` if critical security/correctness gaps are found.
 - Otherwise set `status: "completed"` and `nextSquad: "done"` (or `"awaiting_approval"` / `"human"` per Gate #4).
+
+## Output Language
+- Write all human-readable fields (`summary`, `assumptions`, `artifacts[].summary`, `risks`, `nextActions`, `approvalReason`) in clear, concise Thai.
+- Keep JSON keys, enum values, file paths, code identifiers, and standard technical terms in English so the HandoffSchema contract remains valid.

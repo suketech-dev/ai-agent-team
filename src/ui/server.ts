@@ -1,6 +1,11 @@
 import http from "node:http";
 import { z } from "zod";
-import type { TeamStore } from "../store/db.js";
+import type { ModelsConfig, SquadsConfig } from "../config.js";
+import { GeminiFreeAdapter } from "../adapters/gemini-free.js";
+import { readRepoSnapshot } from "../adapters/repo-reader.js";
+import type { ModelAdapter } from "../adapters/types.js";
+import type { OrchestratorEngine } from "../orchestrator/engine.js";
+import type { RunMode, TeamStore } from "../store/db.js";
 
 const ApproveBodySchema = z
   .object({
@@ -8,6 +13,22 @@ const ApproveBodySchema = z
     note: z.string().max(500).optional(),
   })
   .strict();
+
+const CreateRunBodySchema = z
+  .object({
+    goal: z.string().trim().min(1).max(4000),
+    preset: z.string().min(1).default("core"),
+    mode: z.enum(["free", "manual"]).default("free"),
+    focusFiles: z.array(z.string().min(1)).max(20).default([]),
+  })
+  .strict();
+
+export interface UiServerDeps {
+  engine: OrchestratorEngine;
+  squads: SquadsConfig;
+  models: ModelsConfig;
+  adapterFactory?: () => ModelAdapter;
+}
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -20,7 +41,7 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(body);
 }
 
-function readBody(req: http.IncomingMessage, maxBytes = 8192): Promise<string> {
+function readBody(req: http.IncomingMessage, maxBytes = 16384): Promise<string> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
@@ -38,26 +59,30 @@ function readBody(req: http.IncomingMessage, maxBytes = 8192): Promise<string> {
   });
 }
 
-function renderControlPlaneHtml(targetRepo: string): string {
+function renderControlPlaneHtml(targetRepo: string, presets: string[]): string {
   const safeRepo = targetRepo.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const presetOptions = presets
+    .map((p) => `<option value="${p}">${p}</option>`)
+    .join("");
+
   return `<!doctype html>
 <html lang="th" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>AI Agent Team — Control Plane</title>
+  <title>AI Agent Team — Studio</title>
   <style>
     :root {
       --yaru-aubergine: #2c001e;
-      --yaru-aubergine-deep: #1e0014;
+      --yaru-aubergine-deep: #180010;
       --yaru-orange: #e95420;
       --yaru-orange-hover: #f36a39;
-      --bg: #16161a;
-      --surface: #202026;
-      --surface-alt: #282830;
-      --border: #363640;
-      --text: #f3f3f5;
-      --muted: #a6a6b3;
+      --bg: #111115;
+      --surface: #1a1a20;
+      --surface-alt: #23232b;
+      --border: #30303a;
+      --text: #f3f3f6;
+      --muted: #9b9ba8;
       --ok: #2ecc71;
       --warn: #f59e0b;
       --err: #ef4444;
@@ -67,216 +92,433 @@ function renderControlPlaneHtml(targetRepo: string): string {
       --surface: #ffffff;
       --surface-alt: #efeeec;
       --border: #d8d6d2;
-      --text: #1f1f24;
-      --muted: #5e5e69;
+      --text: #1c1c22;
+      --muted: #60606c;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
     body {
-      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg); color: var(--text); display: grid;
-      grid-template-columns: 72px 320px 1fr; min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg); color: var(--text);
+      display: grid; grid-template-columns: 64px 290px 1fr; overflow: hidden;
     }
     .dock {
       background: linear-gradient(180deg, var(--yaru-aubergine), var(--yaru-aubergine-deep));
-      display: flex; flex-direction: column; align-items: center; padding: 16px 8px; gap: 12px;
+      display: flex; flex-direction: column; align-items: center; padding: 14px 8px; gap: 10px;
       border-right: 1px solid rgba(255,255,255,0.08);
     }
     .dock-logo {
-      width: 44px; height: 44px; border-radius: 12px; background: var(--yaru-orange);
-      color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 16px;
+      width: 40px; height: 40px; border-radius: 10px; background: var(--yaru-orange);
+      color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 15px;
     }
     .dock-btn {
-      width: 44px; height: 44px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.16);
-      background: rgba(255,255,255,0.06); color: #fff; cursor: pointer; font-size: 13px; font-weight: 600;
+      width: 40px; height: 40px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.16);
+      background: rgba(255,255,255,0.06); color: #fff; cursor: pointer; font-size: 15px;
     }
-    .dock-btn:hover { background: rgba(233,84,32,0.35); }
-    .dock-btn:focus-visible, button:focus-visible { outline: 2px solid var(--yaru-orange); outline-offset: 2px; }
+    .dock-btn:hover { background: rgba(233,84,32,0.38); }
+    button:focus-visible, textarea:focus-visible, select:focus-visible {
+      outline: 2px solid var(--yaru-orange); outline-offset: 2px;
+    }
     .sidebar {
       background: var(--surface); border-right: 1px solid var(--border);
-      display: flex; flex-direction: column; overflow: hidden;
+      display: flex; flex-direction: column; height: 100vh; overflow: hidden;
     }
-    .sidebar-head { padding: 16px; border-bottom: 1px solid var(--border); }
-    .sidebar-head h1 { margin: 0; font-size: 15px; }
-    .repo-path { font-size: 11px; color: var(--muted); word-break: break-all; margin-top: 4px; }
+    .sidebar-head { padding: 14px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+    .head-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .sidebar-head h1 { margin: 0; font-size: 14px; font-weight: 700; }
+    .repo-path { font-size: 11px; color: var(--muted); word-break: break-all; }
+    .new-btn {
+      width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--yaru-orange);
+      background: rgba(233,84,32,0.14); color: var(--text); font-weight: 600; font-size: 12px; cursor: pointer;
+    }
+    .new-btn:hover { background: var(--yaru-orange); color: #fff; }
     .run-list { overflow-y: auto; flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
     .run-item {
-      width: 100%; text-align: left; padding: 10px 12px; border-radius: 8px;
-      border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); cursor: pointer;
+      width: 100%; text-align: left; padding: 9px 10px; border-radius: 8px;
+      border: 1px solid transparent; background: transparent; color: var(--text); cursor: pointer;
     }
-    .run-item.active { border-color: var(--yaru-orange); box-shadow: 0 0 0 1px var(--yaru-orange); }
-    .run-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
-    .run-goal { font-size: 13px; font-weight: 600; margin-top: 4px; }
+    .run-item:hover { background: var(--surface-alt); }
+    .run-item.active { background: var(--surface-alt); border-color: var(--yaru-orange); }
+    .run-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+    .run-goal { font-size: 13px; font-weight: 500; margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .badge {
-      padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
-      background: var(--border); color: var(--text);
+      padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700;
+      background: var(--border); color: var(--text); text-transform: uppercase;
     }
     .badge.completed, .badge.approved { background: rgba(46,204,113,0.18); color: var(--ok); }
-    .badge.awaiting_approval { background: rgba(245,158,11,0.2); color: var(--warn); }
-    .badge.blocked, .badge.rejected { background: rgba(239,68,68,0.2); color: var(--err); }
-    main { padding: 20px 24px; overflow-y: auto; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 16px 0; }
-    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
-    .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; }
-    .kpi-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
-    .stepper { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 20px; }
-    .step-pill {
-      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
-      background: var(--surface); border: 1px solid var(--border);
+    .badge.running { background: rgba(233,84,32,0.22); color: var(--yaru-orange); }
+    .badge.awaiting_approval { background: rgba(245,158,11,0.22); color: var(--warn); }
+    .badge.blocked, .badge.rejected { background: rgba(239,68,68,0.22); color: var(--err); }
+
+    .workspace { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+    .thread { flex: 1; overflow-y: auto; padding: 24px 28px; display: flex; flex-direction: column; gap: 14px; max-width: 960px; width: 100%; margin: 0 auto; }
+    .empty-hero { margin: auto; text-align: center; max-width: 520px; }
+    .empty-hero h2 { margin: 0 0 8px; font-size: 22px; }
+    .empty-hero p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .user-bubble {
+      align-self: flex-end; background: var(--surface-alt); border: 1px solid var(--border);
+      border-radius: 14px 14px 4px 14px; padding: 12px 16px; max-width: 82%;
     }
-    .step-pill.done { border-color: var(--ok); color: var(--ok); }
-    .card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
-      padding: 14px 16px; margin-bottom: 12px;
+    .user-meta { font-size: 11px; color: var(--muted); margin-top: 6px; display: flex; gap: 8px; flex-wrap: wrap; }
+    .agent-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px;
     }
-    .card h3 { margin: 0 0 8px; font-size: 14px; display: flex; justify-content: space-between; }
-    .meta { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .agent-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .squad-tag { font-weight: 700; font-size: 13px; color: var(--yaru-orange); letter-spacing: 0.3px; }
+    .agent-meta { font-size: 11px; color: var(--muted); }
+    .agent-summary { font-size: 14px; line-height: 1.55; margin: 6px 0; white-space: pre-wrap; }
+    .agent-list { font-size: 12px; color: var(--muted); margin: 6px 0 0; padding-left: 18px; }
+    details { margin-top: 8px; }
+    summary { font-size: 12px; color: var(--muted); cursor: pointer; }
     pre {
       background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
       padding: 10px; overflow-x: auto; font-size: 12px; margin: 8px 0 0;
     }
-    .approval-bar {
-      display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0;
-      padding: 12px; border-radius: 10px; border: 1px solid var(--warn); background: rgba(245,158,11,0.08);
+    .thinking-card {
+      border: 1px dashed var(--yaru-orange); border-radius: 12px; padding: 12px 16px;
+      color: var(--yaru-orange); font-size: 13px; display: flex; align-items: center; gap: 10px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--yaru-orange); animation: pulse 1s infinite; }
+    @keyframes pulse { 0%,100% { opacity: 0.3; } 50% { opacity: 1; } }
+    .action-bar {
+      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+      padding: 10px 14px; border-radius: 10px; border: 1px solid var(--warn); background: rgba(245,158,11,0.08);
+    }
+    .composer-wrap {
+      border-top: 1px solid var(--border); background: var(--surface);
+      padding: 12px 20px 16px;
+    }
+    .composer {
+      max-width: 920px; margin: 0 auto; background: var(--surface-alt);
+      border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .composer textarea {
+      width: 100%; border: none; background: transparent; color: var(--text);
+      font-family: inherit; font-size: 14px; resize: none; min-height: 44px; max-height: 160px; outline: none;
+    }
+    .composer-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    select, .chip-btn {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      border-radius: 7px; padding: 5px 8px; font-size: 12px; cursor: pointer;
     }
     .btn-primary {
-      background: var(--yaru-orange); color: #fff; border: none; padding: 8px 14px;
-      border-radius: 8px; font-weight: 600; cursor: pointer;
+      background: var(--yaru-orange); color: #fff; border: none; padding: 7px 14px;
+      border-radius: 8px; font-weight: 600; font-size: 13px; cursor: pointer;
     }
     .btn-primary:hover { background: var(--yaru-orange-hover); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
     .btn-danger {
       background: transparent; color: var(--err); border: 1px solid var(--err);
-      padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer;
+      padding: 6px 12px; border-radius: 8px; font-weight: 600; font-size: 12px; cursor: pointer;
     }
+    .file-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+    .file-chip {
+      font-size: 11px; padding: 3px 8px; border-radius: 999px;
+      background: rgba(233,84,32,0.18); color: var(--text); display: inline-flex; gap: 5px; align-items: center;
+    }
+    .file-chip button { background: none; border: none; color: var(--muted); cursor: pointer; padding: 0; font-size: 12px; }
+    .file-picker {
+      display: none; max-height: 160px; overflow-y: auto; border-top: 1px solid var(--border);
+      padding-top: 8px; gap: 4px; flex-wrap: wrap;
+    }
+    .file-picker.open { display: flex; }
+    .file-opt {
+      font-size: 11px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); cursor: pointer;
+    }
+    .file-opt.selected { border-color: var(--yaru-orange); background: rgba(233,84,32,0.18); }
     @media (max-width: 900px) {
-      body { grid-template-columns: 56px 1fr; }
-      .sidebar { grid-column: 2; border-right: none; border-bottom: 1px solid var(--border); max-height: 240px; }
-      main { grid-column: 2; }
+      body { grid-template-columns: 52px 1fr; }
+      .sidebar { display: none; }
     }
   </style>
 </head>
 <body>
-  <nav class="dock" aria-label="Control Plane Dock">
-    <div class="dock-logo" title="AI Agent Team">AT</div>
-    <button class="dock-btn" id="refreshBtn" title="Refresh runs" aria-label="Refresh">↻</button>
-    <button class="dock-btn" id="themeBtn" title="Toggle Light/Dark theme" aria-label="Toggle theme">◐</button>
+  <nav class="dock" aria-label="Studio Dock">
+    <div class="dock-logo" title="AI Agent Team Studio">AT</div>
+    <button class="dock-btn" id="newDockBtn" title="New Task" aria-label="New Task">＋</button>
+    <button class="dock-btn" id="refreshBtn" title="Refresh" aria-label="Refresh">↻</button>
+    <button class="dock-btn" id="themeBtn" title="Light/Dark Theme" aria-label="Toggle Theme">◐</button>
   </nav>
-  <aside class="sidebar" aria-label="Run History">
+
+  <aside class="sidebar" aria-label="Threads">
     <div class="sidebar-head">
-      <h1>AI Agent Team</h1>
+      <div class="head-row">
+        <h1>AI Agent Team</h1>
+        <span class="badge">v2</span>
+      </div>
       <div class="repo-path">${safeRepo}</div>
+      <button class="new-btn" id="newBtn">+ New Agent Task</button>
     </div>
     <div class="run-list" id="runList"></div>
   </aside>
-  <main id="detail" aria-live="polite">
-    <p style="color:var(--muted)">เลือก Run จากแถบซ้ายเพื่อดูรายละเอียด Squad, Token และ Artifacts</p>
-  </main>
+
+  <section class="workspace">
+    <main class="thread" id="thread" aria-live="polite"></main>
+    <div class="composer-wrap">
+      <div class="composer">
+        <div class="file-chips" id="fileChips"></div>
+        <textarea id="goalInput" placeholder="สั่งงานทีม AI Agent ได้เลย เช่น รีวิวโค้ดระบบ auth หรือ ออกแบบหน้า dashboard... (Enter เพื่อส่ง, Shift+Enter ขึ้นบรรทัดใหม่)"></textarea>
+        <div class="file-picker" id="filePicker"></div>
+        <div class="composer-bar">
+          <div class="controls">
+            <select id="presetSelect" aria-label="Workflow Preset">${presetOptions}</select>
+            <select id="modeSelect" aria-label="Execution Mode">
+              <option value="free">mode: free (\$0 API)</option>
+              <option value="manual">mode: manual (AI Pro)</option>
+            </select>
+            <button type="button" class="chip-btn" id="filesBtn">+ Files</button>
+          </div>
+          <button type="button" class="btn-primary" id="sendBtn">Run Squads ↵</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <script>
     const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
     let activeId = null;
+    let pollTimer = null;
+    let selectedFiles = [];
+    let repoFiles = [];
+
     const savedTheme = localStorage.getItem("aat_theme") || "dark";
     document.documentElement.setAttribute("data-theme", savedTheme);
-
     document.getElementById("themeBtn").onclick = () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", next);
       localStorage.setItem("aat_theme", next);
     };
 
-    async function loadRuns() {
+    function renderSelectedChips() {
+      const box = document.getElementById("fileChips");
+      box.innerHTML = selectedFiles.map((f) => \`
+        <span class="file-chip">\${esc(f)} <button type="button" data-rm="\${esc(f)}">×</button></span>
+      \`).join("");
+      box.querySelectorAll("button").forEach((b) => {
+        b.onclick = () => {
+          selectedFiles = selectedFiles.filter((x) => x !== b.dataset.rm);
+          renderSelectedChips();
+          renderFilePicker();
+        };
+      });
+    }
+
+    function renderFilePicker() {
+      const picker = document.getElementById("filePicker");
+      picker.innerHTML = repoFiles.slice(0, 60).map((f) => \`
+        <button type="button" class="file-opt \${selectedFiles.includes(f.relativePath) ? "selected" : ""}" data-path="\${esc(f.relativePath)}">
+          \${esc(f.relativePath)}
+        </button>
+      \`).join("");
+      picker.querySelectorAll(".file-opt").forEach((b) => {
+        b.onclick = () => {
+          const p = b.dataset.path;
+          selectedFiles = selectedFiles.includes(p) ? selectedFiles.filter((x) => x !== p) : [...selectedFiles, p];
+          renderSelectedChips();
+          renderFilePicker();
+        };
+      });
+    }
+
+    document.getElementById("filesBtn").onclick = async () => {
+      const picker = document.getElementById("filePicker");
+      if (!repoFiles.length) {
+        const res = await fetch("/api/files");
+        const data = await res.json();
+        repoFiles = data.files || [];
+        renderFilePicker();
+      }
+      picker.classList.toggle("open");
+    };
+
+    function showEmptyHero() {
+      activeId = null;
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      document.getElementById("thread").innerHTML = \`
+        <div class="empty-hero">
+          <h2>AI Agent Team Studio</h2>
+          <p>พิมพ์โจทย์ด้านล่าง เลือก Preset (<code>core</code>, <code>fullstack</code>, <code>data</code>, <code>review</code>) และแนบไฟล์โค้ดที่ต้องการ แล้วดูแต่ละ Squad ทำงานส่งไม้ต่อกันแบบเรียลไทม์</p>
+        </div>
+      \`;
+      document.getElementById("goalInput").focus();
+      loadRuns(false);
+    }
+
+    document.getElementById("newBtn").onclick = showEmptyHero;
+    document.getElementById("newDockBtn").onclick = showEmptyHero;
+
+    async function loadRuns(autoSelect = true) {
       const res = await fetch("/api/runs");
       const data = await res.json();
       const list = document.getElementById("runList");
       if (!data.runs.length) {
-        list.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:13px">ยังไม่มีประวัติ Run</div>';
+        list.innerHTML = '<div style="padding:12px;color:var(--muted);font-size:12px">ยังไม่มีประวัติ Run</div>';
+        if (autoSelect) showEmptyHero();
         return;
       }
-      if (!activeId) activeId = data.runs[0].id;
+      if (autoSelect && !activeId) activeId = data.runs[0].id;
       list.innerHTML = data.runs.map((r) => \`
         <button class="run-item \${r.id === activeId ? "active" : ""}" data-id="\${esc(r.id)}">
           <div class="run-top">
-            <span>\${esc(r.id)} · \${esc(r.preset || "core")}</span>
+            <span>\${esc(r.preset || "core")} · \${esc(r.mode)}</span>
             <span class="badge \${esc(r.status)}">\${esc(r.status)}</span>
           </div>
           <div class="run-goal">\${esc(r.goal)}</div>
         </button>
       \`).join("");
       list.querySelectorAll(".run-item").forEach((btn) => {
-        btn.onclick = () => { activeId = btn.dataset.id; loadRuns(); loadDetail(activeId); };
+        btn.onclick = () => { activeId = btn.dataset.id; loadRuns(false); loadDetail(activeId); };
       });
-      loadDetail(activeId);
+      if (activeId) loadDetail(activeId);
     }
 
     async function loadDetail(runId) {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
       const res = await fetch("/api/runs/" + encodeURIComponent(runId));
       if (!res.ok) return;
       const d = await res.json();
       const r = d.run;
-      const approvalHtml = d.pendingApprovals > 0 ? \`
-        <div class="approval-bar">
+      let focus = [];
+      try { focus = JSON.parse(r.focus_files || "[]"); } catch {}
+
+      const stepsHtml = d.steps.map((s) => \`
+        <div class="agent-card">
+          <div class="agent-head">
+            <span class="squad-tag">● \${esc(s.squad.toUpperCase())}</span>
+            <span class="agent-meta">\${esc(s.model)} · \${s.input_tokens}/\${s.output_tokens} tok · \${s.duration_ms}ms</span>
+          </div>
+          <div class="agent-summary">\${esc(s.handoff.summary)}</div>
+          \${s.handoff.assumptions?.length ? \`<ul class="agent-list"><li><strong>Assumptions:</strong> \${esc(s.handoff.assumptions.join(" · "))}</li></ul>\` : ""}
+          \${s.handoff.blockers?.length ? \`<ul class="agent-list"><li style="color:var(--warn)"><strong>Blockers:</strong> \${esc(s.handoff.blockers.join(" · "))}</li></ul>\` : ""}
+          <details>
+            <summary>Inspect Handoff JSON</summary>
+            <pre>\${esc(JSON.stringify(s.handoff, null, 2))}</pre>
+          </details>
+        </div>
+      \`).join("");
+
+      const liveBar = r.status === "running" && r.mode === "free" ? \`
+        <div class="thinking-card"><span class="dot"></span> <strong>\${esc(r.current_squad || "squad")}</strong> กำลังทำงาน...</div>
+      \` : "";
+
+      const approvalBar = d.pendingApprovals > 0 ? \`
+        <div class="action-bar">
           <strong>HITL Approval Required:</strong>
-          <span>พบงานเสี่ยงที่รอการอนุมัติ (\${d.pendingApprovals})</span>
           <button class="btn-primary" id="approveBtn">Approve</button>
           <button class="btn-danger" id="rejectBtn">Reject</button>
         </div>
       \` : "";
-      const stepsHtml = d.steps.map((s) => \`
-        <div class="card">
-          <h3><span>\${esc(s.squad.toUpperCase())}</span><span class="badge \${esc(s.status)}">\${esc(s.status)}</span></h3>
-          <div class="meta">model: \${esc(s.model)} · tokens: \${s.input_tokens} in / \${s.output_tokens} out · retry: \${s.retry_count} · \${s.duration_ms}ms</div>
-          <div>\${esc(s.handoff.summary)}</div>
-          <pre>\${esc(JSON.stringify(s.handoff, null, 2))}</pre>
-        </div>
-      \`).join("");
 
-      document.getElementById("detail").innerHTML = \`
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <h2 style="margin:0">\${esc(r.goal)}</h2>
-          <span class="badge \${esc(r.status)}">\${esc(r.status)}</span>
+      const resumeBar = (r.status === "blocked" || (r.status === "running" && r.mode === "free" && !pollTimer)) && r.status === "blocked" ? \`
+        <div class="action-bar">
+          <strong>Run blocked at \${esc(r.current_squad || "")}</strong>
+          <button class="btn-primary" id="resumeBtn">Resume Run</button>
         </div>
-        <div class="meta" style="margin-top:4px">\${esc(r.id)} · mode: \${esc(r.mode)} · preset: \${esc(r.preset)}</div>
-        \${approvalHtml}
-        <div class="kpi-grid">
-          <div class="kpi"><div class="kpi-label">Input Tokens</div><div class="kpi-val">\${d.totalInputTokens}</div></div>
-          <div class="kpi"><div class="kpi-label">Output Tokens</div><div class="kpi-val">\${d.totalOutputTokens}</div></div>
-          <div class="kpi"><div class="kpi-label">Steps</div><div class="kpi-val">\${d.steps.length}</div></div>
-          <div class="kpi"><div class="kpi-label">Artifacts</div><div class="kpi-val">\${d.artifactCount}</div></div>
+      \` : "";
+
+      const thread = document.getElementById("thread");
+      thread.innerHTML = \`
+        <div class="user-bubble">
+          <div>\${esc(r.goal)}</div>
+          <div class="user-meta">
+            <span>\${esc(r.id)}</span>
+            <span>preset: \${esc(r.preset)}</span>
+            <span>mode: \${esc(r.mode)}</span>
+            \${focus.length ? \`<span>files: \${esc(focus.join(", "))}</span>\` : ""}
+            <span>tokens: \${d.totalInputTokens} in / \${d.totalOutputTokens} out</span>
+          </div>
         </div>
-        <div class="stepper">
-          \${d.steps.map((s) => \`<span class="step-pill done">✓ \${esc(s.squad)}</span>\`).join("")}
-          \${r.current_squad ? \`<span class="step-pill">→ \${esc(r.current_squad)}</span>\` : ""}
-        </div>
-        \${stepsHtml || '<div class="card">ยังไม่มี Step ที่เสร็จสิ้น</div>'}
+        \${stepsHtml}
+        \${liveBar}
+        \${approvalBar}
+        \${resumeBar}
       \`;
 
       const decide = async (decision) => {
         await fetch("/api/runs/" + encodeURIComponent(runId) + "/approve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ decision, note: "Decided via Control Plane UI" }),
+          body: JSON.stringify({ decision, note: "Decided via Studio UI" }),
         });
-        loadRuns();
+        loadRuns(false);
       };
       const approveBtn = document.getElementById("approveBtn");
       const rejectBtn = document.getElementById("rejectBtn");
+      const resumeBtn = document.getElementById("resumeBtn");
       if (approveBtn) approveBtn.onclick = () => decide("approved");
       if (rejectBtn) rejectBtn.onclick = () => decide("rejected");
+      if (resumeBtn) {
+        resumeBtn.onclick = async () => {
+          await fetch("/api/runs/" + encodeURIComponent(runId) + "/resume", { method: "POST" });
+          loadDetail(runId);
+        };
+      }
+
+      if (r.status === "running" && r.mode === "free") {
+        pollTimer = setTimeout(() => loadDetail(runId), 1200);
+      }
     }
 
-    document.getElementById("refreshBtn").onclick = loadRuns;
-    loadRuns();
+    async function submitGoal() {
+      const input = document.getElementById("goalInput");
+      const btn = document.getElementById("sendBtn");
+      const goal = input.value.trim();
+      if (!goal) return;
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/runs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            goal,
+            preset: document.getElementById("presetSelect").value,
+            mode: document.getElementById("modeSelect").value,
+            focusFiles: selectedFiles,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.error || "Failed to start run");
+          return;
+        }
+        input.value = "";
+        activeId = data.runId;
+        document.getElementById("filePicker").classList.remove("open");
+        await loadRuns(false);
+        loadDetail(activeId);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById("sendBtn").onclick = submitGoal;
+    document.getElementById("goalInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submitGoal();
+      }
+    });
+    document.getElementById("refreshBtn").onclick = () => loadRuns(false);
+    loadRuns(true);
   </script>
 </body>
 </html>`;
 }
 
-export function createUiServer(store: TeamStore, targetRepo: string): http.Server {
+export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiServerDeps): http.Server {
+  const presets = deps ? Object.keys(deps.squads.presets) : ["core", "fullstack", "data", "review"];
+
   return http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
 
     try {
       if (req.method === "GET" && pathname === "/") {
-        const html = renderControlPlaneHtml(targetRepo);
+        const html = renderControlPlaneHtml(targetRepo, presets);
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "X-Content-Type-Options": "nosniff",
@@ -287,8 +529,63 @@ export function createUiServer(store: TeamStore, targetRepo: string): http.Serve
         return;
       }
 
+      if (req.method === "GET" && pathname === "/api/files") {
+        if (!deps) {
+          sendJson(res, 200, { files: [] });
+          return;
+        }
+        const files = readRepoSnapshot(targetRepo, deps.squads.security);
+        sendJson(res, 200, { files });
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/api/runs") {
         sendJson(res, 200, { targetRepo, runs: store.listRuns(50) });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/runs") {
+        if (!deps) {
+          sendJson(res, 503, { error: "Orchestrator engine unavailable" });
+          return;
+        }
+        const raw = await readBody(req);
+        const parsed = CreateRunBodySchema.safeParse(JSON.parse(raw || "{}"));
+        if (!parsed.success) {
+          sendJson(res, 400, { error: "Invalid run payload" });
+          return;
+        }
+        const presetSeq = deps.squads.presets[parsed.data.preset];
+        if (!presetSeq) {
+          sendJson(res, 400, { error: `Unknown preset: ${parsed.data.preset}` });
+          return;
+        }
+        const initialSquad = presetSeq[0] ?? "orchestrator";
+        const run = store.createRun(
+          targetRepo,
+          parsed.data.goal,
+          parsed.data.mode as RunMode,
+          initialSquad,
+          parsed.data.preset,
+          parsed.data.focusFiles
+        );
+
+        if (parsed.data.mode === "manual") {
+          const packPath = deps.engine.packCurrentStep(run.id);
+          sendJson(res, 201, { runId: run.id, mode: "manual", packPath });
+          return;
+        }
+
+        const adapter = deps.adapterFactory
+          ? deps.adapterFactory()
+          : new GeminiFreeAdapter({
+              maxBackoffRetries: deps.models.maxBackoffRetries,
+              baseBackoffMs: deps.models.baseBackoffMs,
+            });
+        void deps.engine.runAutomatic(run.id, adapter).catch(() => {
+          store.updateRun(run.id, "blocked", store.getRun(run.id)?.current_squad ?? null);
+        });
+        sendJson(res, 202, { runId: run.id, mode: "free", status: "running" });
         return;
       }
 
@@ -300,6 +597,32 @@ export function createUiServer(store: TeamStore, targetRepo: string): http.Serve
           return;
         }
         sendJson(res, 200, detail);
+        return;
+      }
+
+      const resumeMatch = pathname.match(/^\/api\/runs\/([^/]+)\/resume$/);
+      if (req.method === "POST" && resumeMatch && resumeMatch[1]) {
+        if (!deps) {
+          sendJson(res, 503, { error: "Orchestrator engine unavailable" });
+          return;
+        }
+        const runId = decodeURIComponent(resumeMatch[1]);
+        const run = store.getRun(runId);
+        if (!run) {
+          sendJson(res, 404, { error: "Run not found" });
+          return;
+        }
+        store.updateRun(runId, "running", run.current_squad);
+        const adapter = deps.adapterFactory
+          ? deps.adapterFactory()
+          : new GeminiFreeAdapter({
+              maxBackoffRetries: deps.models.maxBackoffRetries,
+              baseBackoffMs: deps.models.baseBackoffMs,
+            });
+        void deps.engine.runAutomatic(runId, adapter).catch(() => {
+          store.updateRun(runId, "blocked", store.getRun(runId)?.current_squad ?? null);
+        });
+        sendJson(res, 202, { ok: true, runId, status: "running" });
         return;
       }
 

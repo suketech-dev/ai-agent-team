@@ -7,11 +7,12 @@ import { GeminiFreeAdapter } from "../adapters/gemini-free.js";
 import { OrchestratorEngine } from "../orchestrator/engine.js";
 import { TeamStore, type RunMode } from "../store/db.js";
 import { createUiServer } from "../ui/server.js";
+import { startRepl } from "./repl.js";
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 function parseArgs(argv: string[]): { cmd: string; positional: string[]; flags: Record<string, string> } {
-  const cmd = argv[0] ?? "help";
+  const cmd = argv[0] ?? "chat";
   const rest = argv.slice(1);
   const positional: string[] = [];
   const flags: Record<string, string> = {};
@@ -59,6 +60,10 @@ async function main(): Promise<void> {
 
   try {
     switch (cmd) {
+      case "chat": {
+        await startRepl({ targetRepo, squads, models, store, engine });
+        break;
+      }
       case "run": {
         const goal = positional.join(" ").trim();
         if (!goal) {
@@ -142,7 +147,7 @@ async function main(): Promise<void> {
       case "ui": {
         const port = Number(flags.port ?? "4173");
         keepStoreOpen = true;
-        const server = createUiServer(store, targetRepo);
+        const server = createUiServer(store, targetRepo, { engine, squads, models });
         server.listen(port, "127.0.0.1", () => {
           console.log(`AI Agent Team Control Plane running at http://127.0.0.1:${port}`);
           console.log(`Target repo: ${targetRepo} (Press Ctrl+C to stop)`);
@@ -172,7 +177,7 @@ async function main(): Promise<void> {
         break;
       }
       default:
-        console.log("Commands: run | resume | pack | import | status | approve | history | ui");
+        console.log("Commands: team (interactive chat) | run | resume | pack | import | status | approve | history | ui");
     }
   } finally {
     if (!keepStoreOpen) store.close();

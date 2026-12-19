@@ -19,3 +19,7 @@ Own end-to-end execution quality: classify risk, decode internal shorthand/proje
 - Summarize execution order and constraints in `summary`.
 - Put unconfirmed details in `assumptions` and missing blocking inputs in `blockers`.
 - Default `nextSquad`: `"product"` (or `"engineering"` for pure bugfix/refactor, `"human"` if blocked).
+
+## Output Language
+- Write all human-readable fields (`summary`, `assumptions`, `artifacts[].summary`, `risks`, `nextActions`, `approvalReason`) in clear, concise Thai.
+- Keep JSON keys, enum values, file paths, code identifiers, and standard technical terms in English so the HandoffSchema contract remains valid.

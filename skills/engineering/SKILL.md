@@ -24,3 +24,7 @@ Produce minimal, production-grade technical designs, ADRs, root-cause analyses, 
 ## Handoff Rules (Schema v1)
 - Return strict JSON with `schemaVersion: "1"`, `squad: "engineering"`.
 - Default `nextSquad`: `"qa"` (or `"human"` if irreversible/high-risk architecture trade-off requires sign-off).
+
+## Output Language
+- Write all human-readable fields (`summary`, `assumptions`, `artifacts[].summary`, `risks`, `nextActions`, `approvalReason`) in clear, concise Thai.
+- Keep JSON keys, enum values, file paths, code identifiers, and standard technical terms in English so the HandoffSchema contract remains valid.

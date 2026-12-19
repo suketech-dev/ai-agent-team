@@ -418,3 +418,87 @@ describe("9. Phase 2B: Lightweight Web Control Plane HTTP API", () => {
     });
   });
 });
+
+describe("10. Interactive REPL slash-command parser (Codex/Claude Code mode)", () => {
+  it("parses slash commands and regular prompts cleanly", async () => {
+    const { parseSlashCommand } = await import("../src/cli/repl.js");
+    expect(parseSlashCommand("/preset fullstack")).toEqual({ type: "preset", value: "fullstack" });
+    expect(parseSlashCommand("/files src/cli/index.ts, README.md")).toEqual({
+      type: "files",
+      raw: "src/cli/index.ts, README.md",
+    });
+    expect(parseSlashCommand("/approve LGTM")).toEqual({
+      type: "approve",
+      decision: "approved",
+      note: "LGTM",
+    });
+    expect(parseSlashCommand("ช่วยรีวิวโค้ดระบบ auth")).toEqual({
+      type: "prompt",
+      text: "ช่วยรีวิวโค้ดระบบ auth",
+    });
+  });
+});
+
+describe("11. Web App Studio live run API (POST /api/runs + GET /api/files)", () => {
+  it("lists allowlisted repo files and executes a run via POST /api/runs", async () => {
+    const { createUiServer } = await import("../src/ui/server.js");
+    await withTempWorkspace(async (tmp) => {
+      const { squads, models } = loadConfigs(process.cwd());
+      const store = new TeamStore(path.join(tmp, ".ai-team", "state.db"));
+      const engine = new OrchestratorEngine(process.cwd(), squads, models, store);
+      const server = createUiServer(store, tmp, {
+        engine,
+        squads,
+        models,
+        adapterFactory: () => ({
+          async generateHandoff(req) {
+            return {
+              rawText: JSON.stringify({
+                schemaVersion: "1",
+                taskId: req.runId,
+                squad: req.squad,
+                status: "completed",
+                summary: `${req.squad} via web app`,
+                artifacts: [],
+                assumptions: [],
+                blockers: [],
+                nextSquad: engine.getNextSquadInPreset("review", req.squad),
+              }),
+              inputTokens: 30,
+              outputTokens: 15,
+              modelUsed: req.model,
+              durationMs: 4,
+            };
+          },
+        }),
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const addr = server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+      try {
+        const filesRes = await fetch(`${base}/api/files`);
+        expect(filesRes.status).toBe(200);
+        const filesData = (await filesRes.json()) as { files: Array<{ relativePath: string }> };
+        expect(filesData.files.some((f) => f.relativePath === "README.md")).toBe(true);
+
+        const postRes = await fetch(`${base}/api/runs`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ goal: "Web Studio test", preset: "review", mode: "free", focusFiles: ["README.md"] }),
+        });
+        expect(postRes.status).toBe(202);
+        const { runId } = (await postRes.json()) as { runId: string };
+
+        await new Promise((r) => setTimeout(r, 80));
+        const detailRes = await fetch(`${base}/api/runs/${runId}`);
+        const detail = (await detailRes.json()) as { run: { status: string }; steps: unknown[] };
+        expect(detail.run.status).toBe("completed");
+        expect(detail.steps.length).toBe(3);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        store.close();
+      }
+    });
+  });
+});

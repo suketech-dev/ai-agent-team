@@ -19,3 +19,7 @@ Define consistent UI/UX specs, design tokens, component states, and WCAG 2.1 AA 
 - Return strict JSON with `schemaVersion: "1"`, `squad: "design"`.
 - Target artifact kind: `"design_spec"`.
 - Default `nextSquad`: `"engineering"` (or `"human"` if visual direction requires sign-off).
+
+## Output Language
+- Write all human-readable fields (`summary`, `assumptions`, `artifacts[].summary`, `risks`, `nextActions`, `approvalReason`) in clear, concise Thai.
+- Keep JSON keys, enum values, file paths, code identifiers, and standard technical terms in English so the HandoffSchema contract remains valid.
