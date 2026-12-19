@@ -2,11 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { getPatchBackupSummary, revertPatches, savePatchBackup } from "../src/adapters/patch-backup.js";
 import { isBinaryBuffer, resolveSafeRepoPath } from "../src/adapters/path-guard.js";
 import { applyPatches, previewPatches } from "../src/adapters/repo-writer.js";
 import { parseHandoffJson } from "../src/contracts/handoff.js";
 
-describe("CodePatch contract, path-guard & safe repo-writer", () => {
+describe("CodePatch contract, path-guard, patch-backup & safe repo-writer", () => {
   it("accepts valid Handoff JSON with optional patches[]", () => {
     const payload = JSON.stringify({
       schemaVersion: "1",
@@ -168,6 +169,39 @@ describe("CodePatch contract, path-guard & safe repo-writer", () => {
     } finally {
       fs.rmSync(tmpRepo, { recursive: true, force: true });
       fs.rmSync(tmpOutside, { recursive: true, force: true });
+    }
+  });
+
+  it("saves patch backups and cleanly reverts create, update, and delete patches once", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-revert-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, "src", "edit.ts"), "export const v = 1;\n", "utf8");
+      fs.writeFileSync(path.join(tmpDir, "src", "gone.ts"), "export const gone = true;\n", "utf8");
+
+      const applied = applyPatches(tmpDir, [
+        { path: "src/created.ts", action: "create", reason: "add", content: "export const c = 1;\n" },
+        { path: "src/edit.ts", action: "update", reason: "mod", searchBlock: "v = 1", replaceBlock: "v = 99" },
+        { path: "src/gone.ts", action: "delete", reason: "del" },
+      ]);
+      expect(applied.ok).toBe(true);
+
+      savePatchBackup(tmpDir, "run_rev_1", applied.files);
+      expect(getPatchBackupSummary(tmpDir, "run_rev_1").available).toBe(true);
+
+      const reverted = revertPatches(tmpDir, "run_rev_1");
+      expect(reverted.ok).toBe(true);
+      expect(reverted.revertedCount).toBe(3);
+      expect(fs.existsSync(path.join(tmpDir, "src", "created.ts"))).toBe(false);
+      expect(fs.readFileSync(path.join(tmpDir, "src", "edit.ts"), "utf8")).toBe("export const v = 1;\n");
+      expect(fs.readFileSync(path.join(tmpDir, "src", "gone.ts"), "utf8")).toBe("export const gone = true;\n");
+      expect(getPatchBackupSummary(tmpDir, "run_rev_1").available).toBe(false);
+
+      const second = revertPatches(tmpDir, "run_rev_1");
+      expect(second.ok).toBe(false);
+      expect(second.statusCode).toBe(409);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { TeamStore } from "../src/store/db.js";
 import { createUiServer } from "../src/ui/server.js";
 
-describe("Studio HTTP API: patches, workspace switcher & safe file editor", () => {
+describe("Studio HTTP API: patches, revert, workspace switcher & safe file editor", () => {
   it("serves GET /patches, blocks cross-origin POST /apply-patches (403), and applies from localhost", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-http-"));
     const mockStore = {
@@ -40,9 +40,15 @@ describe("Studio HTTP API: patches, workspace switcher & safe file editor", () =
 
       const getRes = await fetch(`${base}/api/runs/run_patch_http/patches`);
       expect(getRes.status).toBe(200);
-      const previewJson = (await getRes.json()) as { count: number; ok: boolean; items: Array<{ diff: string }> };
+      const previewJson = (await getRes.json()) as {
+        count: number;
+        ok: boolean;
+        backup: { available: boolean };
+        items: Array<{ diff: string }>;
+      };
       expect(previewJson.count).toBe(1);
       expect(previewJson.ok).toBe(true);
+      expect(previewJson.backup.available).toBe(false);
       expect(previewJson.items[0]?.diff).toContain("+ export const ok = true;");
 
       const csrfRes = await fetch(`${base}/api/runs/run_patch_http/apply-patches`, {
@@ -57,10 +63,38 @@ describe("Studio HTTP API: patches, workspace switcher & safe file editor", () =
         headers: { Origin: base },
       });
       expect(applyRes.status).toBe(200);
-      const applyJson = (await applyRes.json()) as { ok: boolean; appliedCount: number };
+      const applyJson = (await applyRes.json()) as { ok: boolean; appliedCount: number; canRevert: boolean };
       expect(applyJson.ok).toBe(true);
       expect(applyJson.appliedCount).toBe(1);
+      expect(applyJson.canRevert).toBe(true);
       expect(fs.readFileSync(path.join(tmpDir, "src", "generated.ts"), "utf8")).toBe("export const ok = true;\n");
+
+      const afterApplyPatches = await fetch(`${base}/api/runs/run_patch_http/patches`);
+      const afterApplyJson = (await afterApplyPatches.json()) as { backup: { available: boolean; fileCount: number } };
+      expect(afterApplyJson.backup.available).toBe(true);
+      expect(afterApplyJson.backup.fileCount).toBe(1);
+
+      const revertCsrf = await fetch(`${base}/api/runs/run_patch_http/revert-patches`, {
+        method: "POST",
+        headers: { Origin: "https://evil.example" },
+      });
+      expect(revertCsrf.status).toBe(403);
+
+      const revertRes = await fetch(`${base}/api/runs/run_patch_http/revert-patches`, {
+        method: "POST",
+        headers: { Origin: base },
+      });
+      expect(revertRes.status).toBe(200);
+      const revertJson = (await revertRes.json()) as { ok: boolean; revertedCount: number };
+      expect(revertJson.ok).toBe(true);
+      expect(revertJson.revertedCount).toBe(1);
+      expect(fs.existsSync(path.join(tmpDir, "src", "generated.ts"))).toBe(false);
+
+      const revertAgain = await fetch(`${base}/api/runs/run_patch_http/revert-patches`, {
+        method: "POST",
+        headers: { Origin: base },
+      });
+      expect(revertAgain.status).toBe(409);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });

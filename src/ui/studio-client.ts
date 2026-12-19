@@ -365,6 +365,7 @@ export function renderStudioClientScript(presetsJson: string): string {
       attachBtn.style.display = "none";
       crumb.style.display = "none";
       const pd = tab.patchData;
+      const canRevert = Boolean(pd.backup && pd.backup.available);
       const itemsHtml = pd.items.map((it) => {
         const inner = it.error
           ? '<div style="color:var(--err);padding:8px 0;">ข้อผิดพลาด: ' + esc(it.error) + '</div>'
@@ -372,17 +373,67 @@ export function renderStudioClientScript(presetsJson: string): string {
         return '<div style="margin-bottom:18px;"><div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;"><span class="patch-badge">' +
           esc(it.action) + '</span><code>' + esc(it.path) + '</code><span style="color:var(--muted);">— ' + esc(it.reason) + '</span></div>' + inner + '</div>';
       }).join("");
+      const revertBtnHtml = canRevert
+        ? '<button type="button" class="btn-ghost" id="centerRevertBtn">ย้อนกลับ (Revert)</button>'
+        : "";
       body.innerHTML =
         '<div class="diff-view-wrap">' +
-        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:16px;">' +
         '<h2 style="margin:0;font-size:17px;">Diff Preview (' + pd.count + ' ไฟล์)</h2>' +
-        '<button type="button" class="btn-primary" id="centerApplyBtn"' + (pd.ok ? '' : ' disabled') + '>Apply Patches (' + pd.count + ' ไฟล์)</button></div>' +
+        '<div style="display:flex;gap:8px;">' + revertBtnHtml +
+        '<button type="button" class="btn-primary" id="centerApplyBtn"' + (pd.ok ? '' : ' disabled') + '>Apply Patches (' + pd.count + ' ไฟล์)</button></div></div>' +
         '<div id="centerApplyMsg" style="margin-bottom:10px;font-size:13px;"></div>' +
         itemsHtml + '</div>';
       const applyBtn = document.getElementById("centerApplyBtn");
       if (applyBtn) {
         applyBtn.onclick = () => runApplyPatches(tab.runId, applyBtn, document.getElementById("centerApplyMsg"));
       }
+      const revertBtn = document.getElementById("centerRevertBtn");
+      if (revertBtn) {
+        revertBtn.onclick = () => runRevertPatches(tab.runId, revertBtn, document.getElementById("centerApplyMsg"));
+      }
+    }
+
+    async function syncOpenTabsAfterDiskChange(changedFiles, isRevert) {
+      let activeAffected = false;
+      for (const f of (changedFiles || [])) {
+        const key = "file:" + f.path;
+        const tab = openTabs.find((t) => t.key === key);
+        if (!tab) continue;
+        if (isRevert && f.action === "create") {
+          openTabs = openTabs.filter((t) => t.key !== key);
+          if (activeTabKey === key) {
+            activeTabKey = openTabs.length ? openTabs[openTabs.length - 1].key : null;
+            activeAffected = true;
+          }
+          continue;
+        }
+        const fr = await fetch("/api/file?path=" + encodeURIComponent(f.path));
+        if (fr.ok) {
+          const fd = await fr.json();
+          tab.content = fd.content;
+          tab.savedContent = fd.content;
+          if (activeTabKey === key) activeAffected = true;
+        }
+      }
+      if (activeAffected) {
+        renderEditor();
+      } else {
+        renderTabs();
+      }
+    }
+
+    async function refreshDiffTab(runId) {
+      const key = "diff:" + runId;
+      const diffTab = openTabs.find((t) => t.key === key);
+      if (!diffTab) return;
+      try {
+        const pr = await fetch("/api/runs/" + encodeURIComponent(runId) + "/patches");
+        if (pr.ok) {
+          diffTab.patchData = await pr.json();
+          if (activeTabKey === key) renderEditor();
+        }
+      } catch {}
     }
 
     async function runApplyPatches(runId, btnEl, msgEl) {
@@ -392,22 +443,36 @@ export function renderStudioClientScript(presetsJson: string): string {
         const res = await fetch("/api/runs/" + encodeURIComponent(runId) + "/apply-patches", { method: "POST" });
         const d = await res.json().catch(() => ({}));
         if (res.ok && d.ok) {
-          if (msgEl) { msgEl.style.color = "var(--ok)"; msgEl.textContent = "เขียนไฟล์ลงโปรเจกต์สำเร็จ " + d.appliedCount + " ไฟล์แล้ว"; }
+          if (msgEl) { msgEl.style.color = "var(--ok)"; msgEl.textContent = "เขียนไฟล์ลงโปรเจกต์สำเร็จ " + d.appliedCount + " ไฟล์แล้ว (มี Backup พร้อม Revert)"; }
           await loadProjectFiles();
-          for (const f of (d.files || [])) {
-            const tab = openTabs.find((t) => t.key === ("file:" + f.path));
-            if (tab) {
-              const fr = await fetch("/api/file?path=" + encodeURIComponent(f.path));
-              if (fr.ok) {
-                const fd = await fr.json();
-                tab.content = fd.content;
-                tab.savedContent = fd.content;
-              }
-            }
-          }
-          renderTabs();
+          await syncOpenTabsAfterDiskChange(d.files, false);
+          await refreshDiffTab(runId);
+          if (activeRunId === runId) await loadRunDetail(runId);
         } else {
           if (msgEl) { msgEl.style.color = "var(--err)"; msgEl.textContent = "ไม่สำเร็จ: " + (d.error || res.status); }
+          if (btnEl) btnEl.disabled = false;
+        }
+      } catch {
+        if (msgEl) { msgEl.style.color = "var(--err)"; msgEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้"; }
+        if (btnEl) btnEl.disabled = false;
+      }
+    }
+
+    async function runRevertPatches(runId, btnEl, msgEl) {
+      if (!window.confirm("ต้องการย้อนกลับไฟล์ทั้งหมดที่ Apply จากงานนี้กลับเป็นสภาพก่อนหน้าหรือไม่?")) return;
+      if (btnEl) btnEl.disabled = true;
+      if (msgEl) { msgEl.style.color = "var(--muted)"; msgEl.textContent = "กำลังย้อนกลับไฟล์..."; }
+      try {
+        const res = await fetch("/api/runs/" + encodeURIComponent(runId) + "/revert-patches", { method: "POST" });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok && d.ok) {
+          if (msgEl) { msgEl.style.color = "var(--ok)"; msgEl.textContent = "ย้อนกลับไฟล์สำเร็จ " + d.revertedCount + " ไฟล์แล้ว"; }
+          await loadProjectFiles();
+          await syncOpenTabsAfterDiskChange(d.files, true);
+          await refreshDiffTab(runId);
+          if (activeRunId === runId) await loadRunDetail(runId);
+        } else {
+          if (msgEl) { msgEl.style.color = "var(--err)"; msgEl.textContent = "ย้อนกลับไม่สำเร็จ: " + (d.error || res.status); }
           if (btnEl) btnEl.disabled = false;
         }
       } catch {
@@ -542,22 +607,37 @@ export function renderStudioClientScript(presetsJson: string): string {
           if (!pr.ok) return;
           const pd = await pr.json();
           if (!pd.count) return;
+          const canRevert = Boolean(pd.backup && pd.backup.available);
+          const wasReverted = Boolean(pd.backup && pd.backup.revertedAt);
+          const statusLabel = canRevert
+            ? "Apply แล้ว (มี Backup)"
+            : wasReverted
+              ? "ย้อนกลับแล้ว"
+              : (pd.ok ? "พร้อม Apply" : "มี Error");
           const rows = pd.items.map((it) =>
             '<div class="patch-row"><span><span class="patch-badge">' + esc(it.action) + '</span> <code>' + esc(it.path) + '</code></span>' +
             '<button type="button" class="btn-ghost" data-viewdiff="1" style="min-height:26px;padding:0 8px;">ดู Diff</button></div>'
           ).join("");
+          const revertBtnHtml = canRevert
+            ? '<button type="button" class="btn-ghost" id="aiRevertBtn">ย้อนกลับ</button>'
+            : "";
           slot.innerHTML =
             '<div class="patch-card">' +
-            '<div class="patch-card-head"><span>Code Changes (' + pd.count + ' ไฟล์)</span><span>' + (pd.ok ? 'พร้อม Apply' : 'มี Error') + '</span></div>' +
+            '<div class="patch-card-head"><span>Code Changes (' + pd.count + ' ไฟล์)</span><span>' + statusLabel + '</span></div>' +
             rows +
-            '<div class="patch-actions"><span id="aiApplyMsg" style="font-size:12px;color:var(--muted);">ตรวจ Diff ตรงกลางก่อนกด</span>' +
-            '<button type="button" class="btn-primary" id="aiApplyBtn"' + (pd.ok ? '' : ' disabled') + '>Apply (' + pd.count + ')</button></div></div>';
+            '<div class="patch-actions"><span id="aiApplyMsg" style="font-size:12px;color:var(--muted);">' + (canRevert ? "กดย้อนกลับเพื่อคืนไฟล์เดิมได้" : "ตรวจ Diff ตรงกลางก่อนกด") + '</span>' +
+            '<div style="display:flex;gap:6px;">' + revertBtnHtml +
+            '<button type="button" class="btn-primary" id="aiApplyBtn"' + (pd.ok ? '' : ' disabled') + '>Apply (' + pd.count + ')</button></div></div></div>';
           slot.querySelectorAll("[data-viewdiff]").forEach((b) => {
             b.onclick = () => openDiffTab(runId, pd);
           });
           const applyBtn = document.getElementById("aiApplyBtn");
           if (applyBtn) {
             applyBtn.onclick = () => runApplyPatches(runId, applyBtn, document.getElementById("aiApplyMsg"));
+          }
+          const revertBtn = document.getElementById("aiRevertBtn");
+          if (revertBtn) {
+            revertBtn.onclick = () => runRevertPatches(runId, revertBtn, document.getElementById("aiApplyMsg"));
           }
         } catch {}
       })();

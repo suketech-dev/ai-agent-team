@@ -2,6 +2,11 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  getPatchBackupSummary,
+  revertPatches,
+  savePatchBackup,
+} from "../adapters/patch-backup.js";
 import { isBinaryBuffer } from "../adapters/path-guard.js";
 import { readRepoSnapshot } from "../adapters/repo-reader.js";
 import {
@@ -223,10 +228,12 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
         }
         const patches = extractRunPatches(detail as unknown as { steps: Array<Record<string, unknown>> });
         const preview = previewPatches(workspace.repo, patches, workspace.denyPatterns);
+        const backup = getPatchBackupSummary(workspace.repo, runId);
         sendJson(res, 200, {
           runId,
           count: patches.length,
           ok: preview.ok,
+          backup,
           items: preview.items.map(({ path: p, action, reason, ok, error, diff }) => ({
             path: p,
             action,
@@ -257,11 +264,29 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 409, { ok: false, error: applied.error });
           return;
         }
+        savePatchBackup(workspace.repo, runId, applied.files);
         workspace.store.decideApproval(runId, "approved", "Applied patches via Studio UI");
         sendJson(res, 200, {
           ok: true,
           appliedCount: applied.appliedCount,
+          canRevert: true,
           files: applied.files.map((f) => ({ path: f.path, action: f.action })),
+        });
+        return;
+      }
+
+      const revertPatchesMatch = pathname.match(/^\/api\/runs\/([^/]+)\/revert-patches$/);
+      if (req.method === "POST" && revertPatchesMatch && revertPatchesMatch[1]) {
+        const runId = decodeURIComponent(revertPatchesMatch[1]);
+        const reverted = revertPatches(workspace.repo, runId, workspace.denyPatterns);
+        if (!reverted.ok) {
+          sendJson(res, reverted.statusCode ?? 409, { ok: false, error: reverted.error });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          revertedCount: reverted.revertedCount,
+          files: reverted.files,
         });
         return;
       }
