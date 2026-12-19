@@ -1,5 +1,6 @@
 import http from "node:http";
 import { z } from "zod";
+import { ALLOWED_VERIFY_ACTIONS } from "../adapters/command-runner.js";
 import type { CodePatch } from "../contracts/handoff.js";
 
 export const SECURITY_HEADERS = {
@@ -18,6 +19,12 @@ export const SaveFileBodySchema = z
 export const SwitchProjectBodySchema = z
   .object({
     path: z.string().trim().min(1).max(1000),
+  })
+  .strict();
+
+export const VerifyBodySchema = z
+  .object({
+    action: z.enum(ALLOWED_VERIFY_ACTIONS),
   })
   .strict();
 

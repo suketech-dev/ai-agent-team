@@ -33,6 +33,102 @@ export function renderStudioClientScript(presetsJson: string): string {
     let pollTimer = null;
     let projectsCache = [];
     let currentProjectPath = "";
+    let availableVerifyScripts = [];
+    let verifyRunning = false;
+    let lastFailedVerify = null;
+    let autoFixCount = 0;
+    const MAX_AUTO_FIX = 2;
+
+    function setVerifyDrawerOpen(open) {
+      const drawer = document.getElementById("verifyDrawer");
+      const toggle = document.getElementById("toggleVerifyBtn");
+      if (!drawer || !toggle) return;
+      drawer.classList.toggle("collapsed", !open);
+      toggle.innerHTML = open ? "&#x25be;" : "&#x25b4;";
+    }
+
+    function updateVerifyButtons() {
+      document.querySelectorAll("[data-verify]").forEach((b) => {
+        const act = b.getAttribute("data-verify");
+        b.disabled = verifyRunning || !availableVerifyScripts.includes(act);
+      });
+      const fixBtn = document.getElementById("aiFixErrBtn");
+      if (!fixBtn) return;
+      if (lastFailedVerify && !verifyRunning) {
+        fixBtn.style.display = "";
+        fixBtn.disabled = autoFixCount >= MAX_AUTO_FIX;
+        fixBtn.textContent = autoFixCount >= MAX_AUTO_FIX
+          ? ("ครบโควต้า Auto-Fix (" + MAX_AUTO_FIX + "/" + MAX_AUTO_FIX + ")")
+          : ("ให้ AI แก้ Error นี้ (" + autoFixCount + "/" + MAX_AUTO_FIX + ")");
+      } else {
+        fixBtn.style.display = "none";
+      }
+    }
+
+    async function loadVerifyScripts() {
+      try {
+        const res = await fetch("/api/verify/scripts");
+        const d = await res.json();
+        availableVerifyScripts = Array.isArray(d.scripts) ? d.scripts : [];
+      } catch {
+        availableVerifyScripts = [];
+      }
+      updateVerifyButtons();
+    }
+
+    async function runVerify(action) {
+      if (verifyRunning) return;
+      setVerifyDrawerOpen(true);
+      verifyRunning = true;
+      updateVerifyButtons();
+      const badge = document.getElementById("verifyStatusBadge");
+      const outEl = document.getElementById("verifyOutput");
+      if (badge) {
+        badge.style.display = "";
+        badge.className = "badge b-run";
+        badge.textContent = "กำลังรัน " + action + "...";
+      }
+      if (outEl) outEl.textContent = "$ npm run " + action + String.fromCharCode(10) + "กำลังรันคำสั่ง...";
+      try {
+        const res = await fetch("/api/verify", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action })
+        });
+        const d = await res.json().catch(() => ({}));
+        const sec = ((d.durationMs || 0) / 1000).toFixed(1) + "s";
+        if (res.ok && d.ok) {
+          lastFailedVerify = null;
+          autoFixCount = 0;
+          if (badge) { badge.className = "badge b-ok"; badge.textContent = "ผ่าน (" + sec + ")"; }
+        } else {
+          lastFailedVerify = { action, command: d.command || ("npm run " + action), output: d.output || d.error || "Unknown error" };
+          if (badge) { badge.className = "badge b-err"; badge.textContent = "ผิดพลาด (" + sec + ")"; }
+        }
+        if (outEl) {
+          outEl.textContent = "$ " + (d.command || ("npm run " + action)) + String.fromCharCode(10) + (d.output || d.error || "");
+          outEl.scrollTop = outEl.scrollHeight;
+        }
+      } catch {
+        if (badge) { badge.className = "badge b-err"; badge.textContent = "เชื่อมต่อไม่ได้"; }
+        if (outEl) outEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้";
+      } finally {
+        verifyRunning = false;
+        updateVerifyButtons();
+      }
+    }
+
+    async function triggerAiFix() {
+      if (!lastFailedVerify || autoFixCount >= MAX_AUTO_FIX) return;
+      autoFixCount += 1;
+      updateVerifyButtons();
+      const tail = (lastFailedVerify.output || "").slice(-2400);
+      const prompt = "คำสั่ง " + lastFailedVerify.command + " รันไม่ผ่าน ช่วยวิเคราะห์สาเหตุและสร้าง patches[] แก้ไขให้ผ่านโดยไม่ทำลาย logic เดิม:" + String.fromCharCode(10, 10) + tail;
+      setAiTab("agent");
+      const inp = document.getElementById("goalInput");
+      if (inp) inp.value = prompt;
+      await submitGoal();
+    }
 
     function esc(s) {
       return String(s == null ? "" : s)
@@ -740,7 +836,14 @@ export function renderStudioClientScript(presetsJson: string): string {
         renderFileChips();
         renderEditor();
         renderAiEmpty();
+        lastFailedVerify = null;
+        autoFixCount = 0;
+        const vb = document.getElementById("verifyStatusBadge");
+        if (vb) vb.style.display = "none";
+        const vo = document.getElementById("verifyOutput");
+        if (vo) vo.textContent = "กด Typecheck, Test หรือ Build เพื่อตรวจโปรเจกต์ปัจจุบัน";
         await loadProjectFiles();
+        await loadVerifyScripts();
       } catch {
         errEl.textContent = "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้";
         errEl.classList.add("show");
@@ -796,9 +899,36 @@ export function renderStudioClientScript(presetsJson: string): string {
       }
     });
 
+    document.querySelectorAll("[data-verify]").forEach((b) => {
+      b.onclick = () => {
+        const act = b.getAttribute("data-verify");
+        if (act) runVerify(act);
+      };
+    });
+    const fixBtnEl = document.getElementById("aiFixErrBtn");
+    if (fixBtnEl) fixBtnEl.onclick = triggerAiFix;
+    const toggleTermEl = document.getElementById("toggleVerifyBtn");
+    if (toggleTermEl) toggleTermEl.onclick = () => {
+      const dr = document.getElementById("verifyDrawer");
+      if (dr) setVerifyDrawerOpen(dr.classList.contains("collapsed"));
+    };
+    const dockTermEl = document.getElementById("dockTermBtn");
+    if (dockTermEl) dockTermEl.onclick = () => {
+      const dr = document.getElementById("verifyDrawer");
+      if (dr) setVerifyDrawerOpen(dr.classList.contains("collapsed"));
+    };
+    document.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.key === String.fromCharCode(96)) {
+        e.preventDefault();
+        const dr = document.getElementById("verifyDrawer");
+        if (dr) setVerifyDrawerOpen(dr.classList.contains("collapsed"));
+      }
+    });
+
     renderFileChips();
     renderEditor();
     renderAiEmpty();
     loadProjectFiles();
+    loadVerifyScripts();
   `;
 }

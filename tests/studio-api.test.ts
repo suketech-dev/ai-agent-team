@@ -219,4 +219,62 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("lists allowlisted verify scripts and executes POST /api/verify with CSRF and schema guards", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-verify-"));
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({
+        name: "verify-http",
+        scripts: {
+          test: "node -e \"console.log('VERIFY_HTTP_OK')\"",
+        },
+      }),
+      "utf8"
+    );
+    const mockStore = {
+      listRuns: () => [],
+      getRunDetail: () => null,
+      decideApproval: () => false,
+    } as unknown as TeamStore;
+
+    const server = createUiServer(mockStore, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      const scriptsRes = await fetch(`${base}/api/verify/scripts`);
+      expect(scriptsRes.status).toBe(200);
+      const scriptsJson = (await scriptsRes.json()) as { scripts: string[] };
+      expect(scriptsJson.scripts).toEqual(["test"]);
+
+      const badAction = await fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ action: "rm -rf" }),
+      });
+      expect(badAction.status).toBe(400);
+
+      const csrfRes = await fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://evil.example" },
+        body: JSON.stringify({ action: "test" }),
+      });
+      expect(csrfRes.status).toBe(403);
+
+      const okRes = await fetch(`${base}/api/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ action: "test" }),
+      });
+      expect(okRes.status).toBe(200);
+      const okJson = (await okRes.json()) as { ok: boolean; output: string };
+      expect(okJson.ok).toBe(true);
+      expect(okJson.output).toContain("VERIFY_HTTP_OK");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

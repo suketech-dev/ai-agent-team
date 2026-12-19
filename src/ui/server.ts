@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { detectVerifyScripts, runVerifyCommand } from "../adapters/command-runner.js";
 import {
   getPatchBackupSummary,
   revertPatches,
@@ -26,6 +27,7 @@ import {
   sendHtml,
   sendJson,
   SwitchProjectBodySchema,
+  VerifyBodySchema,
 } from "./http-utils.js";
 import { renderControlPlaneHtml } from "./studio-html.js";
 import {
@@ -76,6 +78,23 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           return;
         }
         sendJson(res, 200, { ok: true, current: switched.current });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/verify/scripts") {
+        sendJson(res, 200, { scripts: detectVerifyScripts(workspace.repo) });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/verify") {
+        const raw = await readBody(req);
+        const parsed = VerifyBodySchema.safeParse(JSON.parse(raw || "{}"));
+        if (!parsed.success) {
+          sendJson(res, 400, { error: "อนุญาตเฉพาะคำสั่ง typecheck, test หรือ build เท่านั้น" });
+          return;
+        }
+        const result = await runVerifyCommand(workspace.repo, parsed.data.action);
+        sendJson(res, 200, result);
         return;
       }
 

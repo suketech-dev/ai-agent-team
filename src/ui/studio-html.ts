@@ -33,6 +33,7 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
     <input class="cmd-search" id="treeSearch" aria-label="ค้นหาไฟล์ในโปรเจกต์" placeholder="ค้นหาไฟล์ในโปรเจกต์... (&#x2318;P)" />
 
     <div class="top-right">
+      <button type="button" class="icon-btn" id="dockTermBtn" title="เปิด/พับ Verify Terminal (Ctrl+\`)">&gt;_ Verify</button>
       <button type="button" class="icon-btn" id="dockNewChatBtn" title="เริ่มแชท AI ใหม่">+ แชทใหม่</button>
       <button type="button" class="icon-btn" id="dockRefreshBtn" title="รีเฟรชไฟล์และประวัติ">&#x21bb;</button>
       <button type="button" class="icon-btn" id="dockThemeBtn" title="สลับโหมดสว่าง / มืด">&#x25d0;</button>
@@ -59,6 +60,23 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
       </div>
       <div class="breadcrumb" id="editorBreadcrumb" style="display:none;"></div>
       <div class="editor-body" id="editorBody"></div>
+
+      <section class="verify-drawer collapsed" id="verifyDrawer" aria-label="Verify Terminal">
+        <div class="term-head">
+          <div class="term-left">
+            <span class="term-title">Verify Terminal</span>
+            <span id="verifyStatusBadge" class="badge b-run" style="display:none;"></span>
+            <button type="button" class="term-btn" data-verify="typecheck">Typecheck</button>
+            <button type="button" class="term-btn" data-verify="test">Test</button>
+            <button type="button" class="term-btn" data-verify="build">Build</button>
+          </div>
+          <div class="term-right">
+            <button type="button" class="term-fix-btn" id="aiFixErrBtn" style="display:none;">ให้ AI แก้ Error นี้</button>
+            <button type="button" class="term-btn" id="toggleVerifyBtn" aria-label="พับหรือขยาย Verify Terminal">&#x25b4;</button>
+          </div>
+        </div>
+        <pre class="term-output" id="verifyOutput">กด Typecheck, Test หรือ Build เพื่อตรวจโปรเจกต์ปัจจุบัน</pre>
+      </section>
     </main>
 
     <aside class="ai-pane" aria-label="AI Composer">

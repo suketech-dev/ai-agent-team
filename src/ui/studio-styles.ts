@@ -643,4 +643,69 @@ export const STUDIO_STYLES = `
       .ai-pane { width: 325px; }
       .quick-grid { grid-template-columns: 1fr; }
     }
+
+    .verify-drawer {
+      border-top: 1px solid var(--border-strong);
+      background: var(--bg-pane);
+      display: flex;
+      flex-direction: column;
+      height: 210px;
+      flex-shrink: 0;
+    }
+    .verify-drawer.collapsed { height: 38px; }
+    .term-head {
+      height: 38px;
+      padding: 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .verify-drawer.collapsed .term-head { border-bottom: none; }
+    .term-left, .term-right { display: flex; align-items: center; gap: 6px; }
+    .term-title { font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+    .term-btn {
+      min-height: 26px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .term-btn:hover:not(:disabled) { border-color: var(--accent-border); background: var(--bg-surface-2); }
+    .term-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+    .term-fix-btn {
+      min-height: 26px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      background: var(--err-soft);
+      color: var(--err);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .term-fix-btn:hover:not(:disabled) { filter: brightness(1.1); }
+    .term-fix-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .term-output {
+      flex: 1;
+      margin: 0;
+      padding: 10px 14px;
+      overflow: auto;
+      background: #0b0c10;
+      color: #d4d4d8;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    body.light .term-output { background: #0f172a; color: #e2e8f0; }
+    .verify-drawer.collapsed .term-output { display: none; }
+
 `;
