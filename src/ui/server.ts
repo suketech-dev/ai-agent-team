@@ -236,7 +236,15 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 413, { error: "ไฟล์มีขนาดใหญ่เกิน 256 KB ไม่สามารถเปิดแก้ไขในตัวแก้ไขเบาได้" });
           return;
         }
-        const content = fs.readFileSync(safe.absPath, "utf8");
+        const buf = fs.readFileSync(safe.absPath);
+        const sampleLen = Math.min(buf.length, 8192);
+        for (let i = 0; i < sampleLen; i += 1) {
+          if (buf[i] === 0) {
+            sendJson(res, 415, { error: "ไม่สามารถเปิดไฟล์ไบนารีในตัวแก้ไขข้อความได้" });
+            return;
+          }
+        }
+        const content = buf.toString("utf8");
         sendJson(res, 200, { path: safe.relPosix, content, bytes: stat.size });
         return;
       }

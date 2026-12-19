@@ -298,4 +298,35 @@ describe("Phase 3A: CodePatch contract, safe repo-writer & HTTP API", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("rejects binary files with 415 on GET /api/file and oversized payloads with 413 on PUT /api/file", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-agent-team-bin-"));
+    fs.mkdirSync(path.join(tmpDir, "assets"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "assets", "icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    const mockStore = {
+      listRuns: () => [],
+      getRunDetail: () => null,
+      decideApproval: () => false,
+    } as unknown as TeamStore;
+
+    const server = createUiServer(mockStore, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const base = `http://127.0.0.1:${port}`;
+
+      const binRes = await fetch(`${base}/api/file?path=assets/icon.png`);
+      expect(binRes.status).toBe(415);
+
+      const bigRes = await fetch(`${base}/api/file`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ path: "assets/huge.txt", content: "a".repeat(270_000) }),
+      });
+      expect(bigRes.status).toBe(413);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

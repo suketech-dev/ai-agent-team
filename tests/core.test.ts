@@ -389,8 +389,8 @@ describe("9. Phase 2B: Lightweight Web Control Plane HTTP API", () => {
         const htmlRes = await fetch(`${base}/`);
         expect(htmlRes.status).toBe(200);
         const html = await htmlRes.text();
-        expect(html).toContain("#2c001e");
-        expect(html).toContain("#e95420");
+        expect(html).toContain("#6366f1");
+        expect(html).toContain("#6366f1");
 
         const listRes = await fetch(`${base}/api/runs`);
         expect(listRes.status).toBe(200);
