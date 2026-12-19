@@ -25,7 +25,7 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`, "i");
 }
 
-export function isDeniedRelativePath(relPath: string, denyPatterns: string[]): boolean {
+export function isDeniedRelativePath(relPath: string, denyPatterns: string[] = DEFAULT_DENY_PATTERNS): boolean {
   const relPosix = relPath.replace(/\\/g, "/");
   const segments = relPosix.split("/").filter(Boolean);
   const baseName = segments[segments.length - 1] ?? "";

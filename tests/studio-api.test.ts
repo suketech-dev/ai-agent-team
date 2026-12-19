@@ -531,4 +531,66 @@ describe("Studio HTTP API: patches, revert, workspace switcher & safe file edito
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  it("searches project files via GET /api/search while skipping .env, node_modules, and binary files", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-team-search-"));
+    fs.mkdirSync(path.join(tmpDir, "src"), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, "src", "app.ts"), "const greeting = 'hello-phase-c3';\nexport default greeting;\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, ".env"), "SECRET=hello-phase-c3\n", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "node_modules", "pkg", "index.js"), "hello-phase-c3", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "src", "bin.dat"), Buffer.from([0x00, 0x01, ...Buffer.from("hello-phase-c3")]));
+
+    const store = {} as unknown as TeamStore;
+    const server = createUiServer(store, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const badRes = await fetch(`${base}/api/search?q=`);
+      expect(badRes.status).toBe(400);
+
+      const res = await fetch(`${base}/api/search?q=hello-phase-c3`);
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as { totalMatches: number; matches: Array<{ path: string; line: number }> };
+      expect(data.totalMatches).toBe(1);
+      expect(data.matches[0]?.path).toBe("src/app.ts");
+      expect(data.matches[0]?.line).toBe(1);
+
+      const csRes = await fetch(`${base}/api/search?q=HELLO-PHASE-C3&case=1`);
+      expect(csRes.status).toBe(200);
+      const csData = (await csRes.json()) as { totalMatches: number };
+      expect(csData.totalMatches).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("renders Phase C3 Global Search (Cmd+Shift+F) and @ Mention Autocomplete hooks with valid client JS", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ai-team-c3-ui-"));
+    const store = {} as unknown as TeamStore;
+    const server = createUiServer(store, tmpDir);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("Failed to bind");
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const htmlRes = await fetch(`${base}/`);
+      const html = await htmlRes.text();
+      expect(html).toContain('id="globalSearchInput"');
+      expect(html).toContain('id="globalSearchResults"');
+      expect(html).toContain('id="mentionMenu"');
+      expect(html).toContain('data-exp-tab="search"');
+
+      const m = html.match(/<script>([\s\S]*)<\/script>/);
+      expect(m?.[1]).toBeTruthy();
+      expect(() => new vm.Script(m![1]!)).not.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

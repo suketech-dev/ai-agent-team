@@ -1,3 +1,4 @@
+import { searchRepoFiles } from "../adapters/repo-search.js";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -39,6 +40,33 @@ import {
 } from "./workspace-manager.js";
 
 export type UiServerDeps = WorkspaceDeps;
+
+function safeParseJson(raw: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(raw || "{}") };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function pathExistsNoFollow(targetPath: string): boolean {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readShortTextFile(filePath: string, maxBytes = 4096): string | null {
+  try {
+    const st = fs.lstatSync(filePath);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    return fs.readFileSync(filePath, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
 
 export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiServerDeps): http.Server {
   const presets = deps ? Object.keys(deps.squads.presets) : ["core", "fullstack", "data", "review", "code"];
@@ -162,20 +190,25 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
         let branch: string | null = null;
         try {
           const gitPath = path.join(workspace.repo, ".git");
-          if (fs.existsSync(gitPath)) {
-            let headPath = path.join(gitPath, "HEAD");
-            if (fs.statSync(gitPath).isFile()) {
-              const ptr = fs.readFileSync(gitPath, "utf8").trim();
-              const m = ptr.match(/^gitdir:\s*(.+)$/i);
-              if (m?.[1]) headPath = path.resolve(workspace.repo, m[1].trim(), "HEAD");
+          const gitStat = fs.lstatSync(gitPath);
+          let headPath: string | null = null;
+
+          if (gitStat.isDirectory()) {
+            headPath = path.join(gitPath, "HEAD");
+          } else if (gitStat.isFile()) {
+            const ptr = readShortTextFile(gitPath);
+            const m = ptr?.match(/^gitdir:\s*(.+)$/i);
+            if (m?.[1]) {
+              headPath = path.resolve(workspace.repo, m[1].trim(), "HEAD");
             }
-            if (fs.existsSync(headPath)) {
-              const head = fs.readFileSync(headPath, "utf8").trim();
-              if (head.startsWith("ref: refs/heads/")) {
-                branch = head.slice("ref: refs/heads/".length).trim() || null;
-              } else if (head) {
-                branch = head.slice(0, 7);
-              }
+          }
+
+          if (headPath) {
+            const head = readShortTextFile(headPath);
+            if (head?.startsWith("ref: refs/heads/")) {
+              branch = head.slice("ref: refs/heads/".length).trim() || null;
+            } else if (head) {
+              branch = head.slice(0, 7);
             }
           }
         } catch {
@@ -187,7 +220,12 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
 
       if (req.method === "POST" && pathname === "/api/file") {
         const raw = await readBody(req, 320 * 1024);
-        const parsed = CreateFileBodySchema.safeParse(JSON.parse(raw || "{}"));
+        const json = safeParseJson(raw);
+        if (!json.ok) {
+          sendJson(res, 400, { error: "Invalid JSON payload" });
+          return;
+        }
+        const parsed = CreateFileBodySchema.safeParse(json.value);
         if (!parsed.success) {
           sendJson(res, 400, { error: "Invalid create file payload" });
           return;
@@ -202,19 +240,32 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 413, { error: "ขนาดไฟล์เกินขีดจำกัด 256 KB" });
           return;
         }
-        if (fs.existsSync(safe.absPath)) {
+        if (pathExistsNoFollow(safe.absPath)) {
           sendJson(res, 409, { error: "มีไฟล์นี้อยู่แล้วในโปรเจกต์" });
           return;
         }
         fs.mkdirSync(path.dirname(safe.absPath), { recursive: true });
-        fs.writeFileSync(safe.absPath, parsed.data.content, { encoding: "utf8", flag: "wx" });
+        try {
+          fs.writeFileSync(safe.absPath, parsed.data.content, { encoding: "utf8", flag: "wx" });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "EEXIST") {
+            sendJson(res, 409, { error: "มีไฟล์นี้อยู่แล้วในโปรเจกต์" });
+            return;
+          }
+          throw err;
+        }
         sendJson(res, 201, { ok: true, path: safe.relPosix, bytes });
         return;
       }
 
       if (req.method === "PATCH" && pathname === "/api/file") {
         const raw = await readBody(req, 16 * 1024);
-        const parsed = RenameFileBodySchema.safeParse(JSON.parse(raw || "{}"));
+        const json = safeParseJson(raw);
+        if (!json.ok) {
+          sendJson(res, 400, { error: "Invalid JSON payload" });
+          return;
+        }
+        const parsed = RenameFileBodySchema.safeParse(json.value);
         if (!parsed.success) {
           sendJson(res, 400, { error: "Invalid rename file payload" });
           return;
@@ -233,11 +284,20 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
           sendJson(res, 400, { error: "ชื่อไฟล์ใหม่ต้องไม่ซ้ำกับชื่อเดิม" });
           return;
         }
-        if (!fs.existsSync(fromSafe.absPath) || !fs.lstatSync(fromSafe.absPath).isFile()) {
+        let fromIsFile = false;
+        try {
+          fromIsFile = fs.lstatSync(fromSafe.absPath).isFile();
+        } catch {
+          fromIsFile = false;
+        }
+        if (!fromIsFile) {
           sendJson(res, 404, { error: "ไม่พบไฟล์ต้นทางที่ต้องการเปลี่ยนชื่อ" });
           return;
         }
-        if (fs.existsSync(toSafe.absPath)) {
+        const isCaseOnlyRename =
+          fromSafe.absPath.toLowerCase() === toSafe.absPath.toLowerCase() &&
+          fromSafe.absPath !== toSafe.absPath;
+        if (!isCaseOnlyRename && pathExistsNoFollow(toSafe.absPath)) {
           sendJson(res, 409, { error: "มีไฟล์ปลายทางชื่อนี้อยู่แล้ว" });
           return;
         }
@@ -252,25 +312,51 @@ export function createUiServer(store: TeamStore, targetRepo: string, deps?: UiSe
         if (!reqPath) {
           const raw = await readBody(req, 16 * 1024);
           if (raw) {
-            const parsed = JSON.parse(raw) as { path?: unknown };
-            if (typeof parsed.path === "string") reqPath = parsed.path;
+            const json = safeParseJson(raw);
+            if (!json.ok || !json.value || typeof json.value !== "object") {
+              sendJson(res, 400, { error: "Invalid JSON payload" });
+              return;
+            }
+            const bodyObj = json.value as { path?: unknown };
+            if (typeof bodyObj.path === "string") reqPath = bodyObj.path;
           }
         }
-        if (!reqPath.trim()) {
-          sendJson(res, 400, { error: "Missing file path" });
+        const trimmedPath = reqPath.trim();
+        if (!trimmedPath || trimmedPath.length > 300) {
+          sendJson(res, 400, { error: "Invalid file path" });
           return;
         }
-        const safe = resolveSafeWritePath(workspace.repo, reqPath);
+        const safe = resolveSafeWritePath(workspace.repo, trimmedPath);
         if (!safe.ok) {
           sendJson(res, 403, { error: safe.error });
           return;
         }
-        if (!fs.existsSync(safe.absPath) || !fs.lstatSync(safe.absPath).isFile()) {
+        let targetIsFile = false;
+        try {
+          targetIsFile = fs.lstatSync(safe.absPath).isFile();
+        } catch {
+          targetIsFile = false;
+        }
+        if (!targetIsFile) {
           sendJson(res, 404, { error: "ไม่พบไฟล์ที่ต้องการลบ" });
           return;
         }
         fs.unlinkSync(safe.absPath);
         sendJson(res, 200, { ok: true, path: safe.relPosix });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/search") {
+        const q = (url.searchParams.get("q") || "").trim();
+        if (!q || q.length > 120) {
+          sendJson(res, 400, { error: "กรุณาระบุคำค้นหา 1–120 ตัวอักษร" });
+          return;
+        }
+        const caseSensitive = url.searchParams.get("case") === "1";
+        const rawLimit = Number(url.searchParams.get("limit") || "60");
+        const maxMatches = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, rawLimit)) : 60;
+        const result = searchRepoFiles(workspace.repo, q, { caseSensitive, maxMatches });
+        sendJson(res, 200, result);
         return;
       }
 

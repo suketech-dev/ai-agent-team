@@ -1578,6 +1578,260 @@ export function renderStudioClientScript(presetsJson: string): string {
       if (e.target && e.target.classList && e.target.classList.contains("code-editor")) updateStatusBar();
     });
 
+    let globalSearchCaseSensitive = false;
+    let mentionMatches = [];
+    let mentionIndex = 0;
+    let mentionRange = null;
+
+    function setExplorerTab(tab) {
+      const treeEl = document.getElementById("treeList");
+      const searchEl = document.getElementById("globalSearchPane");
+      document.querySelectorAll(".exp-tab").forEach((b) => {
+        const active = b.getAttribute("data-exp-tab") === tab;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      if (treeEl) treeEl.style.display = tab === "files" ? "" : "none";
+      if (searchEl) searchEl.classList.toggle("active", tab === "search");
+      if (tab === "search") {
+        const inp = document.getElementById("globalSearchInput");
+        if (inp) { inp.focus(); inp.select(); }
+      }
+    }
+
+    async function jumpToFileLine(filePath, lineNum, queryText) {
+      await openFileTab(filePath);
+      setTimeout(() => {
+        const ed = document.querySelector("#editorBody textarea.code-editor");
+        if (!ed) return;
+        const lines = (ed.value || "").split("\\n");
+        const targetIdx = Math.max(0, Math.min(lines.length - 1, (lineNum || 1) - 1));
+        let offset = 0;
+        for (let i = 0; i < targetIdx; i++) offset += lines[i].length + 1;
+        let start = offset;
+        let end = offset + (lines[targetIdx] ? lines[targetIdx].length : 0);
+        if (queryText) {
+          const hay = globalSearchCaseSensitive ? lines[targetIdx] : lines[targetIdx].toLowerCase();
+          const ndl = globalSearchCaseSensitive ? queryText : queryText.toLowerCase();
+          const hit = hay.indexOf(ndl);
+          if (hit !== -1) {
+            start = offset + hit;
+            end = start + queryText.length;
+          }
+        }
+        ed.focus();
+        ed.setSelectionRange(start, end);
+        const lineHeight = 20;
+        ed.scrollTop = Math.max(0, targetIdx * lineHeight - 120);
+        ed.dispatchEvent(new Event("scroll"));
+        updateStatusBar();
+      }, 40);
+    }
+
+    async function runGlobalSearch() {
+      const inp = document.getElementById("globalSearchInput");
+      const meta = document.getElementById("globalSearchMeta");
+      const list = document.getElementById("globalSearchResults");
+      if (!inp || !meta || !list) return;
+      const q = inp.value.trim();
+      if (!q) {
+        meta.textContent = "พิมพ์คำค้นหาแล้วกด Enter";
+        list.innerHTML = "";
+        return;
+      }
+      meta.textContent = "กำลังค้นหา...";
+      try {
+        const url = "/api/search?q=" + encodeURIComponent(q) + (globalSearchCaseSensitive ? "&case=1" : "");
+        const res = await fetch(url);
+        const data = await res.json();
+        if (!res.ok) {
+          meta.textContent = data.error || "ค้นหาไม่สำเร็จ";
+          list.innerHTML = "";
+          return;
+        }
+        meta.textContent = "พบ " + data.totalMatches + " จุด" + (data.truncated ? " (แสดงสูงสุด)" : "");
+        if (!data.matches || data.matches.length === 0) {
+          list.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--muted);">ไม่พบข้อความที่ตรงกัน</div>';
+          return;
+        }
+        list.innerHTML = data.matches
+          .map((m, idx) =>
+            '<button type="button" class="gsearch-item" data-gs-idx="' + idx + '">' +
+              '<span class="gsearch-path">' + esc(m.path) + ':' + m.line + '</span>' +
+              '<span class="gsearch-preview">' + esc(m.preview) + '</span>' +
+            '</button>'
+          )
+          .join("");
+        list.querySelectorAll(".gsearch-item").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const m = data.matches[Number(btn.getAttribute("data-gs-idx"))];
+            if (m) jumpToFileLine(m.path, m.line, q);
+          });
+        });
+      } catch {
+        meta.textContent = "เกิดข้อผิดพลาดระหว่างค้นหา";
+      }
+    }
+
+    function getIndexedProjectFiles() {
+      const box = document.getElementById("treeList");
+      if (!box) return [];
+      const set = [];
+      box.querySelectorAll("[data-path], [data-file]").forEach((el) => {
+        const fp = el.getAttribute("data-path") || el.getAttribute("data-file");
+        if (fp) set.push(fp);
+      });
+      return set;
+    }
+
+    function closeMentionMenu() {
+      const menu = document.getElementById("mentionMenu");
+      if (menu) menu.classList.remove("open");
+      mentionMatches = [];
+      mentionRange = null;
+      mentionIndex = 0;
+    }
+
+    function renderMentionMenu() {
+      const menu = document.getElementById("mentionMenu");
+      if (!menu) return;
+      if (!mentionMatches.length) {
+        closeMentionMenu();
+        return;
+      }
+      menu.innerHTML = mentionMatches
+        .map((fp, idx) => {
+          const parts = fp.split("/");
+          const base = parts[parts.length - 1] || fp;
+          const dir = parts.length > 1 ? parts.slice(0, -1).join("/") : "";
+          return '<button type="button" role="option" class="mention-item' + (idx === mentionIndex ? ' active' : '') + '" data-m-idx="' + idx + '">' +
+            '<span>@' + esc(base) + '</span>' +
+            '<span class="mention-sub">' + esc(dir) + '</span>' +
+          '</button>';
+        })
+        .join("");
+      menu.classList.add("open");
+      menu.querySelectorAll(".mention-item").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          applyMentionSelection(Number(btn.getAttribute("data-m-idx")));
+        });
+      });
+    }
+
+    function applyMentionSelection(idx) {
+      const inp = document.getElementById("goalInput");
+      const fp = mentionMatches[idx];
+      if (!inp || !fp || !mentionRange) return;
+      const val = inp.value;
+      const before = val.slice(0, mentionRange.start);
+      const after = val.slice(mentionRange.end);
+      const insert = "@" + fp + " ";
+      inp.value = before + insert + after;
+      const nextPos = before.length + insert.length;
+      inp.focus();
+      inp.setSelectionRange(nextPos, nextPos);
+      if (typeof selectedFiles !== "undefined" && Array.isArray(selectedFiles) && !selectedFiles.includes(fp)) {
+        toggleContextFile(fp);
+      }
+      closeMentionMenu();
+    }
+
+    function updateMentionAutocomplete() {
+      const inp = document.getElementById("goalInput");
+      if (!inp) return;
+      const pos = typeof inp.selectionStart === "number" ? inp.selectionStart : 0;
+      const before = inp.value.slice(0, pos);
+      const m = before.match(/(^|\\s)@([^\\s@]*)$/);
+      if (!m) {
+        closeMentionMenu();
+        return;
+      }
+      const token = (m[2] || "").toLowerCase();
+      const atStart = pos - token.length - 1;
+      const files = getIndexedProjectFiles();
+      const scored = files
+        .filter((fp) => !token || fp.toLowerCase().includes(token))
+        .sort((a, b) => {
+          const ab = (a.split("/").pop() || a).toLowerCase();
+          const bb = (b.split("/").pop() || b).toLowerCase();
+          const aHit = token && ab.startsWith(token) ? 0 : 1;
+          const bHit = token && bb.startsWith(token) ? 0 : 1;
+          return aHit - bHit || a.localeCompare(b);
+        })
+        .slice(0, 8);
+      mentionMatches = scored;
+      mentionIndex = 0;
+      mentionRange = { start: atStart, end: pos };
+      renderMentionMenu();
+    }
+
+    document.querySelectorAll(".exp-tab").forEach((btn) => {
+      btn.addEventListener("click", () => setExplorerTab(btn.getAttribute("data-exp-tab") || "files"));
+    });
+
+    const gsInpEl = document.getElementById("globalSearchInput");
+    if (gsInpEl) {
+      gsInpEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); runGlobalSearch(); }
+        else if (e.key === "Escape") { setExplorerTab("files"); }
+      });
+    }
+    const gsCaseEl = document.getElementById("globalSearchCaseBtn");
+    if (gsCaseEl) {
+      gsCaseEl.addEventListener("click", () => {
+        globalSearchCaseSensitive = !globalSearchCaseSensitive;
+        gsCaseEl.classList.toggle("active", globalSearchCaseSensitive);
+        gsCaseEl.setAttribute("aria-pressed", globalSearchCaseSensitive ? "true" : "false");
+        if (gsInpEl && gsInpEl.value.trim()) runGlobalSearch();
+      });
+    }
+
+    const goalInpC3 = document.getElementById("goalInput");
+    if (goalInpC3) {
+      goalInpC3.addEventListener("input", updateMentionAutocomplete);
+      goalInpC3.addEventListener("blur", () => setTimeout(closeMentionMenu, 120));
+      goalInpC3.addEventListener("keydown", (e) => {
+        const menu = document.getElementById("mentionMenu");
+        if (!menu || !menu.classList.contains("open") || !mentionMatches.length) return;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          mentionIndex = (mentionIndex + 1) % mentionMatches.length;
+          renderMentionMenu();
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          mentionIndex = (mentionIndex - 1 + mentionMatches.length) % mentionMatches.length;
+          renderMentionMenu();
+        } else if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          applyMentionSelection(mentionIndex);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeMentionMenu();
+        }
+      }, true);
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "f" || e.key === "F")) {
+        e.preventDefault();
+        const ed = document.querySelector("#editorBody textarea.code-editor");
+        let prefill = "";
+        if (ed && ed.selectionEnd > ed.selectionStart) {
+          prefill = ed.value.slice(ed.selectionStart, ed.selectionEnd).split("\\n")[0].trim();
+        }
+        setExplorerTab("search");
+        if (prefill && gsInpEl) {
+          gsInpEl.value = prefill;
+          runGlobalSearch();
+        }
+      }
+    });
+
     initPaneResizers();
     renderFileChips();
     renderEditor();

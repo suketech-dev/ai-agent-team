@@ -49,7 +49,19 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
           <button type="button" class="pane-icon-btn" id="newFileBtn" title="สร้างไฟล์ใหม่" aria-label="สร้างไฟล์ใหม่">+</button>
         </div>
       </div>
+      <div class="exp-tabs" role="tablist" aria-label="โหมดแถบซ้าย">
+        <button type="button" role="tab" aria-selected="true" class="exp-tab active" data-exp-tab="files">Files</button>
+        <button type="button" role="tab" aria-selected="false" class="exp-tab" data-exp-tab="search" title="ค้นหาทั้งโปรเจกต์ (&#x21e7;&#x2318;F)">Search</button>
+      </div>
       <div class="tree-list" id="treeList"></div>
+      <div class="gsearch-pane" id="globalSearchPane" aria-label="Global Search in Files">
+        <div class="gsearch-bar">
+          <input class="gsearch-input" id="globalSearchInput" aria-label="ค้นหาข้อความในโปรเจกต์" placeholder="ค้นหาในทุกไฟล์... (Enter)" />
+          <button type="button" class="gsearch-case" id="globalSearchCaseBtn" title="แยกตัวพิมพ์ใหญ่-เล็ก (Match Case)" aria-pressed="false">Aa</button>
+        </div>
+        <div class="gsearch-meta" id="globalSearchMeta">กด &#x21e7;&#x2318;F แล้วพิมพ์คำที่ต้องการค้นหา</div>
+        <div class="gsearch-results" id="globalSearchResults"></div>
+      </div>
     </aside>
     <div class="pane-resizer" id="leftResizer" role="separator" aria-orientation="vertical" aria-label="ปรับขนาดแถบ Explorer" tabindex="0" title="ลากเพื่อปรับขนาด (ดับเบิลคลิกเพื่อรีเซ็ต)"></div>
 
@@ -121,6 +133,7 @@ export function renderControlPlaneHtml(targetRepo: string, presets: string[]): s
         <div id="composerErr" class="composer-err" role="alert"></div>
         <div class="file-chips" id="fileChips"></div>
         <div class="composer-box">
+          <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="เลือกไฟล์แนบด้วย @"></div>
           <textarea id="goalInput" aria-label="พิมพ์คำสั่งให้ทีม AI" placeholder="สั่ง Agent เขียน/แก้โค้ด หรือถามเกี่ยวกับไฟล์ที่เปิดอยู่... (Enter เพื่อส่ง)"></textarea>
           <div class="composer-bar">
             <select id="modeSelect" class="ctrl" aria-label="โหมดโมเดล">
