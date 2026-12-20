@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { GoogleGenAI, type Content, type FunctionDeclaration } from "@google/genai";
 import { loadRepoSkills, pickSkillsPrompt } from "./skills-loader.js";
+import fs from "node:fs";
+import path from "node:path";
+import { isBinaryBuffer, resolveSafeRepoPath } from "../adapters/path-guard.js";
 import {
   VIBE_TOOL_DECLARATIONS,
   executeVibeTool,
@@ -152,7 +155,65 @@ export async function runVibeTeamLoop(params: {
   const sessionId = randomUUID().slice(0, 8);
   const ai = new GoogleGenAI({ apiKey });
   const staged = new Map<string, StagedEdit>();
+
+const MAX_MENTION_FILES = 6;
+const MAX_MENTION_CHARS = 8_000;
+
+function loadRepoAgentsContext(repoRoot: string): string {
+  const resolved = resolveSafeRepoPath(repoRoot, "AGENTS.md");
+  if (!resolved.ok || !fs.existsSync(resolved.absPath)) return "";
+  try {
+    const st = fs.statSync(resolved.absPath);
+    if (!st.isFile() || st.size > 32_000) return "";
+    const buf = fs.readFileSync(resolved.absPath);
+    if (isBinaryBuffer(buf)) return "";
+    return buf.toString("utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function buildMentionedFilesContext(repoRoot: string, rawPrompt: string): string {
+  const matches = rawPrompt.match(/(?:^|\s)@([A-Za-z0-9_./-]+)/g) ?? [];
+  const seen = new Set<string>();
+  const sections: string[] = [];
+
+  for (const raw of matches) {
+    const rel = raw.trim().replace(/^@/, "");
+    if (!rel || seen.has(rel)) continue;
+    seen.add(rel);
+    if (sections.length >= MAX_MENTION_FILES) break;
+
+    const resolved = resolveSafeRepoPath(repoRoot, rel);
+    if (!resolved.ok || !fs.existsSync(resolved.absPath)) continue;
+    try {
+      const st = fs.statSync(resolved.absPath);
+      if (!st.isFile() || st.size > 200_000) continue;
+      const buf = fs.readFileSync(resolved.absPath);
+      if (isBinaryBuffer(buf)) continue;
+      const text = buf.toString("utf8");
+      const clipped = text.length > MAX_MENTION_CHARS
+        ? text.slice(0, MAX_MENTION_CHARS) + "\n... (truncated)"
+        : text;
+      sections.push(`--- @${path.posix.normalize(resolved.relPosix)} ---\n${clipped}`);
+    } catch {
+      // skip unreadable files
+    }
+  }
+
+  return sections.length ? `Attached @file context:\n\n${sections.join("\n\n")}` : "";
+}
+
   const skills = loadRepoSkills(params.repoRoot);
+  const agentsContext = loadRepoAgentsContext(params.repoRoot);
+  const mentionedContext = buildMentionedFilesContext(params.repoRoot, params.prompt);
+  const repoContextBlock = [
+    agentsContext ? `Project rules (AGENTS.md):\n${agentsContext}` : "",
+    mentionedContext,
+  ].filter(Boolean).join("\n\n");
+  const effectivePrompt = repoContextBlock
+    ? `${params.prompt}\n\n${repoContextBlock}`
+    : params.prompt;
   const totalStart = Date.now();
 
   params.onEvent({
@@ -175,7 +236,7 @@ export async function runVibeTeamLoop(params: {
         "Never claim files are written to disk.",
         builderSkills,
       ].join("\n\n"),
-      userPrompt: params.prompt,
+      userPrompt: effectivePrompt,
       tools: WRITE_TOOLS,
       repoRoot: params.repoRoot,
       staged,
@@ -205,7 +266,7 @@ export async function runVibeTeamLoop(params: {
       ESM_RULE,
       architectSkills,
     ].join("\n\n"),
-    userPrompt: params.prompt,
+    userPrompt: effectivePrompt,
     tools: READ_ONLY_TOOLS,
     repoRoot: params.repoRoot,
     staged,
@@ -225,7 +286,7 @@ export async function runVibeTeamLoop(params: {
       "Do not claim files are saved to disk.",
       builderSkills,
     ].join("\n\n"),
-    userPrompt: `Task:\n${params.prompt}\n\nPlan:\n${plan}`,
+    userPrompt: `Task:\n${effectivePrompt}\n\nPlan:\n${plan}`,
     tools: WRITE_TOOLS,
     repoRoot: params.repoRoot,
     staged,
@@ -246,7 +307,7 @@ export async function runVibeTeamLoop(params: {
         "Start with VERDICT: APPROVED or VERDICT: NEEDS_FIX.",
         reviewerSkills,
       ].join("\n\n"),
-      userPrompt: `Task:\n${params.prompt}\n\nDiffs:\n${diffText}`,
+      userPrompt: `Task:\n${effectivePrompt}\n\nDiffs:\n${diffText}`,
       tools: READ_ONLY_TOOLS,
       repoRoot: params.repoRoot,
       staged,
@@ -263,7 +324,7 @@ export async function runVibeTeamLoop(params: {
         "Write a concise 3-bullet verification checklist for these staged diffs (do not call write tools).",
         qaSkills,
       ].join("\n\n"),
-      userPrompt: `Task:\n${params.prompt}\n\nDiffs:\n${diffText}`,
+      userPrompt: `Task:\n${effectivePrompt}\n\nDiffs:\n${diffText}`,
       tools: READ_ONLY_TOOLS,
       repoRoot: params.repoRoot,
       staged,
