@@ -1,0 +1,155 @@
+const escServer = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] ?? c));
+
+export function renderVibeMarkup(params: { repoName: string; modelName: string }): string {
+  return `</head>
+<body>
+<header role="banner">
+  <div class="crumb">
+    <div class="mark" aria-hidden="true">▲</div>
+    <button id="wsBtn" class="ws-btn" type="button" title="สลับโฟลเดอร์โปรเจกต์เป้าหมาย"><span class="repo-name" id="repoNameLabel">${escServer(params.repoName)}</span><span aria-hidden="true" style="color:var(--muted);font-size:10px;">▾</span></button>
+    <span class="slash">/</span>
+    <strong>Vibe Studio</strong>
+    <span class="badge blue">Review-First</span>
+  </div>
+  <div class="meta">
+    <span class="badge" id="headerState"><span class="state-dot ready" id="headerDot"></span><span id="headerStateText">Ready</span></span>
+    <span class="badge">${escServer(params.modelName)}</span>
+    <button id="themeBtn" class="ghost sm" type="button" aria-label="สลับธีม Light/Dark">Light</button>
+  </div>
+</header>
+
+<main>
+  <section class="left" aria-label="Prompt Composer">
+    <label class="field-label" for="prompt">
+      <span>Instruction</span>
+      <span><span class="kbd">⌘↵</span> Run · <span class="kbd">Esc</span> Stop</span>
+    </label>
+    <textarea id="prompt" placeholder="อธิบายสิ่งที่ต้องการให้ทีม AI เสนอการแก้ไข (Review-First ก่อนเขียนลงไฟล์จริง)..."></textarea>
+
+    <div class="presets" aria-label="Quick prompts">
+      <button type="button" class="chip" data-preset="Refactor โค้ดส่วนที่ซับซ้อนให้กระชับและอ่านง่ายขึ้นโดยไม่เปลี่ยนพฤติกรรม">Refactor</button>
+      <button type="button" class="chip" data-preset="เพิ่ม unit tests ครอบคลุม edge cases สำคัญของโมดูลที่เกี่ยวข้อง">Add tests</button>
+      <button type="button" class="chip" data-preset="ตรวจสอบและแก้ bug พร้อมอธิบายสาเหตุที่พบ">Fix bug</button>
+      <button type="button" class="chip" data-preset="Audit ความปลอดภัยและจุดเสี่ยงในไฟล์หลัก แล้วเสนอ patch ที่ปลอดภัยที่สุด">Security audit</button>
+    </div>
+
+    <div class="row">
+      <select id="modeSel" aria-label="Agent mode">
+        <option value="team">Team · 4 agents</option>
+        <option value="fast">Fast · Builder only</option>
+      </select>
+      <button id="runBtn" class="primary" type="button">Run</button>
+      <button id="stopBtn" class="ghost" type="button" disabled>Stop</button>
+      <span id="timer" class="timer">0.0s</span>
+    </div>
+
+    <div class="pipeline" role="list" aria-label="Agent pipeline">
+      <div class="node" id="st-architect" role="listitem"><span class="node-title"><span class="node-dot"></span>Architect</span><small>idle</small></div>
+      <div class="node" id="st-builder" role="listitem"><span class="node-title"><span class="node-dot"></span>Builder</span><small>idle</small></div>
+      <div class="node" id="st-reviewer" role="listitem"><span class="node-title"><span class="node-dot"></span>Reviewer</span><small>idle</small></div>
+      <div class="node" id="st-qa" role="listitem"><span class="node-title"><span class="node-dot"></span>QA</span><small>idle</small></div>
+    </div>
+
+    <div class="feed-wrap">
+      <div class="feed-head">
+        <span>Activity Log</span>
+        <button id="clearLogBtn" class="ghost sm" type="button" style="height:20px;padding:0 6px;font-size:10.5px;">Clear</button>
+      </div>
+      <div id="status" class="feed" role="log" aria-live="polite">
+        <div class="log-line muted"><span class="log-tag">●</span><span>Ready. Changes are staged for review before touching disk.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="right" aria-label="Workspace">
+    <div class="topbar">
+      <nav class="tabs" role="tablist" aria-label="Views">
+        <button class="tab" role="tab" aria-selected="true" data-tab="diffs" id="tabDiffs">Diffs (0)</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="notes" id="tabNotes">Team Notes</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="verify" id="tabVerify">Verify</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="sessions" id="tabSessions">Sessions</button>
+      </nav>
+      <div class="tab-tools" id="diffTools">
+        <div class="seg" role="group" aria-label="Diff layout">
+          <button type="button" id="viewUnified" class="active">Unified</button>
+          <button type="button" id="viewSplit">Split</button>
+        </div>
+        <button type="button" class="ghost sm" id="toggleAllBtn" disabled>Collapse All</button>
+      </div>
+    </div>
+
+    <div class="panel active" role="tabpanel" id="panel-diffs" aria-labelledby="tabDiffs">
+      <div class="empty-stage">
+        <div class="empty-icon" aria-hidden="true">Δ</div>
+        <h2>No staged diffs yet</h2>
+        <p>สั่งงานทีม AI ด้านซ้ายเพื่อให้วางแผน แก้โค้ด และตรวจสอบผลลัพธ์ — ทุกการเปลี่ยนแปลงจะถูกพักไว้ให้ตรวจที่นี่ก่อนแตะไฟล์จริง</p>
+        <div class="steps">
+          <span class="step-pill"><strong>1</strong>Describe</span>
+          <span class="step-pill"><strong>2</strong>Review Diffs</span>
+          <span class="step-pill"><strong>3</strong>Accept &amp; Verify</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-notes" aria-labelledby="tabNotes">
+      <div class="empty">Architect plan, Reviewer verdict, and QA checklist will appear here.</div>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-verify" aria-labelledby="tabVerify">
+      <div class="empty">Verification output (typecheck &amp; test) will appear here after accepting edits.</div>
+    </div>
+
+    <div class="panel" role="tabpanel" id="panel-sessions" aria-labelledby="tabSessions">
+      <div class="sess-controls">
+        <input id="sessSearch" class="input" type="search" placeholder="ค้นหา session หรือ prompt..." aria-label="Search sessions" />
+        <div class="presets" id="sessFilters">
+          <button type="button" class="chip active" data-filter="all">All</button>
+          <button type="button" class="chip" data-filter="pending">pending</button>
+          <button type="button" class="chip" data-filter="partial">partial</button>
+          <button type="button" class="chip" data-filter="applied">applied</button>
+          <button type="button" class="chip" data-filter="rejected">rejected</button>
+          <button type="button" class="chip" data-filter="reverted">reverted</button>
+        </div>
+      </div>
+      <div id="sessList" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="empty">Loading session history...</div>
+      </div>
+    </div>
+
+    <div class="action-dock" aria-label="Review actions">
+      <div class="dock-info" id="dockSummary">No active changes</div>
+      <div class="dock-actions">
+        <button id="undoBtn" class="ghost" type="button" disabled>Undo</button>
+        <button id="fixBtn" class="ghost" type="button" disabled>Auto-Fix</button>
+        <button id="rejectBtn" class="danger" type="button" disabled>Reject</button>
+        <button id="acceptBtn" class="success" type="button" disabled>Accept All &amp; Verify</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+
+<div id="wsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wsModalTitle">
+  <div class="modal">
+    <div class="modal-h">
+      <span id="wsModalTitle">Switch Target Project</span>
+      <button id="wsCloseBtn" class="ghost sm" type="button" aria-label="Close">Close</button>
+    </div>
+    <div class="modal-b">
+      <div style="font-size:12px;color:var(--text-2);">
+        กำลังทำงานใน: <code id="wsCurrentPath" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text);">...</code>
+      </div>
+      <div class="row">
+        <input id="wsPathInput" class="input" type="text" style="flex:1;" placeholder="~/my-project หรือ /Users/.../project" aria-label="Target project path" />
+        <button id="wsSwitchBtn" class="primary" type="button">Switch</button>
+      </div>
+      <div id="wsError" class="ws-err" role="alert"></div>
+      <div style="font-size:11.5px;color:var(--muted);">Recent projects</div>
+      <div id="wsRecentList" class="ws-list"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+`;
+}
