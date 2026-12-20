@@ -7,7 +7,6 @@ import {
   resolveSafeRepoPath,
 } from "../adapters/path-guard.js";
 import { searchRepoFiles } from "../adapters/repo-search.js";
-import { buildLineDiff } from "../adapters/repo-writer.js";
 
 export interface StagedEdit {
   path: string;
@@ -205,4 +204,61 @@ export function executeVibeTool(
   }
 
   return { error: `Unknown tool: ${name}` };
+}
+
+export interface VibeRunResult {
+  sessionId: string;
+  model: string;
+  summary: string;
+  stagedEdits: StagedEdit[];
+}
+
+export function buildLineDiff(before: string | null, after: string | null): string {
+  if (before === null && after !== null) {
+    return after
+      .split("\n")
+      .map((line) => `+ ${line}`)
+      .join("\n");
+  }
+  if (before !== null && after === null) {
+    return before
+      .split("\n")
+      .map((line) => `- ${line}`)
+      .join("\n");
+  }
+  const oldLines = (before ?? "").split("\n");
+  const newLines = (after ?? "").split("\n");
+
+  let start = 0;
+  while (start < oldLines.length && start < newLines.length && oldLines[start] === newLines[start]) {
+    start += 1;
+  }
+
+  let endOld = oldLines.length - 1;
+  let endNew = newLines.length - 1;
+  while (endOld >= start && endNew >= start && oldLines[endOld] === newLines[endNew]) {
+    endOld -= 1;
+    endNew -= 1;
+  }
+
+  if (start > endOld && start > endNew) {
+    return "(no changes)";
+  }
+
+  const out: string[] = [];
+  const ctxBeforeStart = Math.max(0, start - 2);
+  for (let i = ctxBeforeStart; i < start; i += 1) {
+    out.push(`  ${oldLines[i] ?? ""}`);
+  }
+  for (let i = start; i <= endOld; i += 1) {
+    out.push(`- ${oldLines[i] ?? ""}`);
+  }
+  for (let i = start; i <= endNew; i += 1) {
+    out.push(`+ ${newLines[i] ?? ""}`);
+  }
+  const ctxAfterEnd = Math.min(oldLines.length - 1, endOld + 2);
+  for (let i = endOld + 1; i <= ctxAfterEnd; i += 1) {
+    out.push(`  ${oldLines[i] ?? ""}`);
+  }
+  return out.join("\n");
 }

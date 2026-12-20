@@ -7,7 +7,7 @@ import {
   type StagedEdit,
   type VibeEvent,
 } from "./tools.js";
-import type { VibeRunResult } from "./agent-loop.js";
+import type { VibeRunResult } from "./tools.js";
 
 const READ_ONLY_TOOLS: FunctionDeclaration[] = VIBE_TOOL_DECLARATIONS.filter(
   (t) => t.name === "list_files" || t.name === "search_code" || t.name === "read_file"
