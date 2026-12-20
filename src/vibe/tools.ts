@@ -123,6 +123,7 @@ export function executeVibeTool(
       startAbs = resolved.absPath;
     }
     if (!fs.existsSync(startAbs)) return { error: `Directory not found: ${subdir}` };
+    if (!fs.statSync(startAbs).isDirectory()) return { error: `Not a directory: ${subdir}` };
     const files: string[] = [];
     walkSafeFiles(repoRoot, startAbs, files);
     return { files, truncated: files.length >= MAX_LIST_FILES };
@@ -147,11 +148,13 @@ export function executeVibeTool(
       return { path: resolved.relPosix, staged: true, content: existingStaged.afterContent ?? "" };
     }
     if (!fs.existsSync(resolved.absPath)) return { error: `File not found: ${resolved.relPosix}` };
-    const buf = fs.readFileSync(resolved.absPath);
-    if (isBinaryBuffer(buf)) return { error: "Binary file cannot be read as UTF-8" };
-    if (buf.byteLength > MAX_READ_BYTES) {
+    const stat = fs.statSync(resolved.absPath);
+    if (!stat.isFile()) return { error: `Not a file: ${resolved.relPosix}` };
+    if (stat.size > MAX_READ_BYTES) {
       return { error: `File exceeds ${MAX_READ_BYTES} bytes limit` };
     }
+    const buf = fs.readFileSync(resolved.absPath);
+    if (isBinaryBuffer(buf)) return { error: "Binary file cannot be read as UTF-8" };
     return { path: resolved.relPosix, staged: false, content: buf.toString("utf8") };
   }
 
@@ -166,9 +169,12 @@ export function executeVibeTool(
     const resolved = resolveSafeRepoPath(repoRoot, rel);
     if (!resolved.ok) return { error: resolved.error };
 
-    const beforeContent = fs.existsSync(resolved.absPath)
-      ? fs.readFileSync(resolved.absPath, "utf8")
-      : null;
+    let beforeContent: string | null = null;
+    if (fs.existsSync(resolved.absPath)) {
+      const stat = fs.statSync(resolved.absPath);
+      if (!stat.isFile()) return { error: `Cannot edit a directory: ${resolved.relPosix}` };
+      beforeContent = fs.readFileSync(resolved.absPath, "utf8");
+    }
     const action: StagedEdit["action"] = beforeContent === null ? "create" : "update";
     const edit: StagedEdit = {
       path: resolved.relPosix,
@@ -189,6 +195,8 @@ export function executeVibeTool(
     const resolved = resolveSafeRepoPath(repoRoot, rel);
     if (!resolved.ok) return { error: resolved.error };
     if (!fs.existsSync(resolved.absPath)) return { error: `File not found: ${resolved.relPosix}` };
+    const stat = fs.statSync(resolved.absPath);
+    if (!stat.isFile()) return { error: `Cannot delete a directory: ${resolved.relPosix}` };
     const beforeContent = fs.readFileSync(resolved.absPath, "utf8");
     const edit: StagedEdit = {
       path: resolved.relPosix,

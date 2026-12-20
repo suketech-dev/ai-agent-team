@@ -57,7 +57,10 @@ function validateWorkspacePath(raw: string): { ok: true; absPath: string } | { o
   }
   const stat = fs.statSync(real);
   if (!stat.isDirectory()) return { ok: false, error: `Not a directory: ${real}` };
-  if (BLOCKED_ROOTS.has(real)) return { ok: false, error: `Refusing system directory: ${real}` };
+  const isBlockedRoot = Array.from(BLOCKED_ROOTS).some((root) =>
+    root === "/" ? real === "/" : real === root || real.startsWith(root + path.sep)
+  );
+  if (isBlockedRoot) return { ok: false, error: `Refusing system directory: ${real}` };
   return { ok: true, absPath: real };
 }
 

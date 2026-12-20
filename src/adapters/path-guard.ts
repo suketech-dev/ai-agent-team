@@ -77,16 +77,31 @@ export function resolveSafeRepoPath(
   if (fs.existsSync(absRepo)) {
     const realRepo = fs.realpathSync(absRepo);
     let probe = absTarget;
-    while (!fs.existsSync(probe)) {
+    while (true) {
+      let lstat: fs.Stats | null = null;
+      try {
+        lstat = fs.lstatSync(probe);
+      } catch {
+        lstat = null;
+      }
+      if (lstat) {
+        if (lstat.isSymbolicLink()) {
+          const linkTarget = path.resolve(path.dirname(probe), fs.readlinkSync(probe));
+          const resolvedLink = fs.existsSync(linkTarget) ? fs.realpathSync(linkTarget) : linkTarget;
+          if (resolvedLink !== realRepo && !resolvedLink.startsWith(realRepo + path.sep)) {
+            return { ok: false, error: `Symlink escape blocked: ${relPosix}` };
+          }
+        } else {
+          const realProbe = fs.realpathSync(probe);
+          if (realProbe !== realRepo && !realProbe.startsWith(realRepo + path.sep)) {
+            return { ok: false, error: `Symlink escape blocked: ${relPosix}` };
+          }
+          break;
+        }
+      }
       const parent = path.dirname(probe);
       if (parent === probe) break;
       probe = parent;
-    }
-    if (fs.existsSync(probe)) {
-      const realProbe = fs.realpathSync(probe);
-      if (realProbe !== realRepo && !realProbe.startsWith(realRepo + path.sep)) {
-        return { ok: false, error: `Symlink escape blocked: ${relPosix}` };
-      }
     }
   }
 
