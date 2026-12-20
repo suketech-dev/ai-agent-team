@@ -1,5 +1,6 @@
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -17,12 +18,95 @@ import {
 } from "./session-store.js";
 
 const execFileAsync = promisify(execFile);
-const repoRoot = process.cwd();
-loadDotEnv(repoRoot);
+const studioRoot = process.cwd();
+loadDotEnv(studioRoot);
 
 const PORT = Number(process.env.VIBE_PORT ?? "4174");
 const CSRF_TOKEN = randomBytes(16).toString("hex");
 const MAX_BODY_BYTES = 262_144;
+const WORKSPACES_FILE = path.join(studioRoot, ".ai-team", "workspaces.json");
+const BLOCKED_ROOTS = new Set([
+  "/",
+  "/System",
+  "/Library",
+  "/usr",
+  "/etc",
+  "/bin",
+  "/sbin",
+  "/var",
+  "/private",
+  "/opt",
+]);
+
+function expandHome(input: string): string {
+  if (input === "~") return os.homedir();
+  if (input.startsWith("~/")) return path.join(os.homedir(), input.slice(2));
+  return input;
+}
+
+function validateWorkspacePath(raw: string): { ok: true; absPath: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, error: "Workspace path is required" };
+  const expanded = path.resolve(expandHome(trimmed));
+  if (!fs.existsSync(expanded)) return { ok: false, error: `Directory not found: ${expanded}` };
+  let real: string;
+  try {
+    real = fs.realpathSync(expanded);
+  } catch {
+    return { ok: false, error: `Cannot resolve directory: ${expanded}` };
+  }
+  const stat = fs.statSync(real);
+  if (!stat.isDirectory()) return { ok: false, error: `Not a directory: ${real}` };
+  if (BLOCKED_ROOTS.has(real)) return { ok: false, error: `Refusing system directory: ${real}` };
+  return { ok: true, absPath: real };
+}
+
+function loadRecentWorkspaces(): string[] {
+  try {
+    if (!fs.existsSync(WORKSPACES_FILE)) return [studioRoot];
+    const parsed = JSON.parse(fs.readFileSync(WORKSPACES_FILE, "utf8")) as unknown;
+    const list = Array.isArray(parsed)
+      ? parsed.filter((p): p is string => typeof p === "string" && p.trim().length > 0)
+      : [];
+    return Array.from(new Set([studioRoot, ...list])).slice(0, 12);
+  } catch {
+    return [studioRoot];
+  }
+}
+
+function recordRecentWorkspace(targetPath: string): string[] {
+  const existing = loadRecentWorkspaces().filter((p) => p !== targetPath);
+  const next = [targetPath, ...existing].slice(0, 12);
+  try {
+    fs.mkdirSync(path.dirname(WORKSPACES_FILE), { recursive: true });
+    fs.writeFileSync(WORKSPACES_FILE, JSON.stringify(next, null, 2) + "\n", "utf8");
+  } catch {
+    // non-fatal persistence failure
+  }
+  return next;
+}
+
+function getArgRepo(): string | null {
+  const idx = process.argv.indexOf("--repo");
+  const val = idx !== -1 ? process.argv[idx + 1] : undefined;
+  if (val) return val;
+  const eq = process.argv.find((a) => a.startsWith("--repo="));
+  if (eq) return eq.slice("--repo=".length);
+  return process.env.VIBE_TARGET ?? null;
+}
+
+let repoRoot = studioRoot;
+const initialArg = getArgRepo();
+if (initialArg) {
+  const checked = validateWorkspacePath(initialArg);
+  if (checked.ok) {
+    repoRoot = checked.absPath;
+    recordRecentWorkspace(repoRoot);
+  } else {
+    console.warn(`[vibe] Ignoring invalid target repo (${checked.error}), using ${studioRoot}`);
+  }
+}
+
 let running = false;
 
 function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -125,9 +209,28 @@ function undoSession(record: SessionRecord): { reverted: string[] } {
   return { reverted };
 }
 
+function detectVerifyScripts(targetRoot: string): string[] {
+  const pkgPath = path.join(targetRoot, "package.json");
+  if (!fs.existsSync(pkgPath)) return [];
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, string> };
+    const scripts = pkg.scripts ?? {};
+    return ["typecheck", "test"].filter((name) => typeof scripts[name] === "string" && scripts[name].trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
 async function runVerifyChecks(): Promise<{ ok: boolean; output: string }> {
+  const scripts = detectVerifyScripts(repoRoot);
+  if (scripts.length === 0) {
+    return {
+      ok: true,
+      output: `Applied in ${repoRoot}.\nNo "typecheck" or "test" script found in target package.json — skipped automatic checks.`,
+    };
+  }
   const logs: string[] = [];
-  for (const script of ["typecheck", "test"]) {
+  for (const script of scripts) {
     try {
       const { stdout, stderr } = await execFileAsync("npm", ["run", script], {
         cwd: repoRoot,
@@ -208,6 +311,16 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/api/vibe/workspace") {
+    sendJson(res, 200, {
+      repoRoot,
+      repoName: path.basename(repoRoot),
+      studioRoot,
+      recent: loadRecentWorkspaces(),
+    });
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/vibe/sessions") {
     sendJson(res, 200, { sessions: listSessions(repoRoot) });
     return;
@@ -229,6 +342,28 @@ const server = http.createServer(async (req, res) => {
       body = await readJsonBody(req);
     } catch (err) {
       sendJson(res, 400, { error: String(err) });
+      return;
+    }
+
+    if (url.pathname === "/api/vibe/workspace") {
+      if (running) {
+        sendJson(res, 409, { error: "Cannot switch workspace while a Vibe run is in progress" });
+        return;
+      }
+      const nextPath = typeof body.path === "string" ? body.path : "";
+      const checked = validateWorkspacePath(nextPath);
+      if (!checked.ok) {
+        sendJson(res, 400, { error: checked.error });
+        return;
+      }
+      repoRoot = checked.absPath;
+      const recent = recordRecentWorkspace(repoRoot);
+      sendJson(res, 200, {
+        repoRoot,
+        repoName: path.basename(repoRoot),
+        studioRoot,
+        recent,
+      });
       return;
     }
 
@@ -309,5 +444,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`Vibe Coding Studio v2 ready at http://127.0.0.1:${PORT}`);
+  console.log(`Vibe Coding Studio v2 ready at http://127.0.0.1:${PORT} (workspace: ${repoRoot})`);
 });

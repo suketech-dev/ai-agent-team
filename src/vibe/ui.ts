@@ -477,13 +477,49 @@ export function renderVibeHtml(params: {
     .panel { padding: 14px 14px 20px; }
     .topbar { padding: 0 14px; }
   }
+
+  .ws-btn {
+    height: 28px; padding: 0 9px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--surface-2);
+    color: var(--text); font-size: 12.5px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px;
+    max-width: 240px;
+  }
+  .ws-btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--hover); }
+  .ws-btn .repo-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, .58);
+    display: none; align-items: center; justify-content: center;
+    padding: 16px; z-index: 80;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 520px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow); overflow: hidden;
+  }
+  .modal-h {
+    padding: 14px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 14px; font-weight: 600;
+  }
+  .modal-b { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .ws-list { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow: auto; }
+  .ws-item {
+    width: 100%; justify-content: space-between; text-align: left;
+    height: auto; padding: 8px 10px; background: var(--bg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  }
+  .ws-item.current { border-color: var(--blue-line); background: var(--blue-soft); color: var(--blue); }
+  .ws-err { font-size: 12px; color: var(--err-text); background: var(--err-soft); border: 1px solid var(--err-line); border-radius: 7px; padding: 8px 10px; display: none; }
+  .ws-err.show { display: block; }
 </style>
 </head>
 <body>
 <header role="banner">
   <div class="crumb">
     <div class="mark" aria-hidden="true">▲</div>
-    <span class="repo-name">${escServer(params.repoName)}</span>
+    <button id="wsBtn" class="ws-btn" type="button" title="สลับโฟลเดอร์โปรเจกต์เป้าหมาย"><span class="repo-name" id="repoNameLabel">${escServer(params.repoName)}</span><span aria-hidden="true" style="color:var(--muted);font-size:10px;">▾</span></button>
     <span class="slash">/</span>
     <strong>Vibe Studio</strong>
     <span class="badge blue">Review-First</span>
@@ -604,6 +640,28 @@ export function renderVibeHtml(params: {
     </div>
   </section>
 </main>
+
+
+<div id="wsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wsModalTitle">
+  <div class="modal">
+    <div class="modal-h">
+      <span id="wsModalTitle">Switch Target Project</span>
+      <button id="wsCloseBtn" class="ghost sm" type="button" aria-label="Close">Close</button>
+    </div>
+    <div class="modal-b">
+      <div style="font-size:12px;color:var(--text-2);">
+        กำลังทำงานใน: <code id="wsCurrentPath" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text);">...</code>
+      </div>
+      <div class="row">
+        <input id="wsPathInput" class="input" type="text" style="flex:1;" placeholder="~/my-project หรือ /Users/.../project" aria-label="Target project path" />
+        <button id="wsSwitchBtn" class="primary" type="button">Switch</button>
+      </div>
+      <div id="wsError" class="ws-err" role="alert"></div>
+      <div style="font-size:11.5px;color:var(--muted);">Recent projects</div>
+      <div id="wsRecentList" class="ws-list"></div>
+    </div>
+  </div>
+</div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
@@ -1080,7 +1138,7 @@ el("prompt").addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && activeAbort) activeAbort.abort();
+  if (e.key === "Escape") { if (el("wsModal").classList.contains("open")) closeWorkspaceModal(); else if (activeAbort) activeAbort.abort(); }
 });
 
 el("stopBtn").onclick = () => { if (activeAbort) activeAbort.abort(); };
@@ -1130,6 +1188,90 @@ el("undoBtn").onclick = async () => {
   setHeaderState("ready", "Reverted");
   showToast("Reverted changes");
 };
+
+async function loadWorkspace() {
+  const res = await fetch("/api/vibe/workspace");
+  const data = await res.json();
+  el("repoNameLabel").textContent = data.repoName || "workspace";
+  el("wsCurrentPath").textContent = data.repoRoot || "";
+  el("wsPathInput").value = data.repoRoot || "";
+  const list = el("wsRecentList");
+  list.innerHTML = "";
+  (data.recent || []).forEach((p) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ws-item" + (p === data.repoRoot ? " current" : "");
+    btn.innerHTML = '<span style="overflow:hidden;text-overflow:ellipsis;">' + esc(p) + '</span>' + (p === data.repoRoot ? '<span class="badge blue">active</span>' : '');
+    btn.onclick = () => switchWorkspace(p);
+    list.appendChild(btn);
+  });
+}
+
+async function openWorkspaceModal() {
+  el("wsError").classList.remove("show");
+  el("wsModal").classList.add("open");
+  try {
+    await loadWorkspace();
+    el("wsPathInput").focus();
+    el("wsPathInput").select();
+  } catch (err) {
+    el("wsError").textContent = err?.message || String(err);
+    el("wsError").classList.add("show");
+  }
+}
+
+function closeWorkspaceModal() {
+  el("wsModal").classList.remove("open");
+}
+
+async function switchWorkspace(targetPath) {
+  const errBox = el("wsError");
+  errBox.classList.remove("show");
+  el("wsSwitchBtn").disabled = true;
+  try {
+    const res = await fetch("/api/vibe/workspace", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-vibe-token": TOKEN },
+      body: JSON.stringify({ path: targetPath }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Cannot switch workspace");
+    currentSessionId = null;
+    lastVerifyOutput = "";
+    stagedEdits = new Map();
+    appliedPaths = new Set();
+    resetPipeline();
+    el("repoNameLabel").textContent = data.repoName || "workspace";
+    el("panel-diffs").innerHTML = '<div class="empty-stage"><div class="empty-icon" aria-hidden="true">Δ</div><h2>Switched to ' + esc(data.repoName) + '</h2><p>ทุกการแก้ไขจะถูกจำกัดให้อยู่ใน ' + esc(data.repoRoot) + ' และต้องกด Accept ก่อนเขียนไฟล์จริง</p></div>';
+    el("panel-notes").innerHTML = '<div class="empty">Architect plan, Reviewer verdict, and QA checklist will appear here.</div>';
+    el("panel-verify").innerHTML = '<div class="empty">Verification output will appear here after accepting edits.</div>';
+    el("acceptBtn").disabled = true;
+    el("fixBtn").disabled = true;
+    el("rejectBtn").disabled = true;
+    el("undoBtn").disabled = true;
+    updateSummaryDock();
+    setHeaderState("ready", "Ready");
+    appendLog("Switched workspace -> " + data.repoRoot, "ok");
+    showToast("Workspace: " + data.repoName);
+    closeWorkspaceModal();
+    if (document.querySelector('[data-tab="sessions"]')?.getAttribute("aria-selected") === "true") {
+      loadSessions();
+    }
+  } catch (err) {
+    errBox.textContent = err?.message || String(err);
+    errBox.classList.add("show");
+  } finally {
+    el("wsSwitchBtn").disabled = false;
+  }
+}
+
+el("wsBtn").onclick = openWorkspaceModal;
+el("wsCloseBtn").onclick = closeWorkspaceModal;
+el("wsModal").onclick = (e) => { if (e.target === el("wsModal")) closeWorkspaceModal(); };
+el("wsSwitchBtn").onclick = () => switchWorkspace(el("wsPathInput").value.trim());
+el("wsPathInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); switchWorkspace(el("wsPathInput").value.trim()); }
+});
 </script>
 </body>
 </html>`;
