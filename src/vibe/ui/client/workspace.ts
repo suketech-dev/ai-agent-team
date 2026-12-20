@@ -64,8 +64,13 @@ async function switchWorkspace(targetPath) {
     appendLog("Switched workspace -> " + data.repoRoot, "ok");
     showToast("Workspace: " + data.repoName);
     closeWorkspaceModal();
+    allProjectFiles = [];
+    activePreviewPath = "";
     if (document.querySelector('[data-tab="sessions"]')?.getAttribute("aria-selected") === "true") {
       loadSessions();
+    }
+    if (document.querySelector('[data-tab="files"]')?.getAttribute("aria-selected") === "true") {
+      loadProjectFiles();
     }
   } catch (err) {
     errBox.textContent = err?.message || String(err);

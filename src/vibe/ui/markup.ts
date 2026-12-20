@@ -68,6 +68,7 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
         <button class="tab" role="tab" aria-selected="false" data-tab="notes" id="tabNotes">Team Notes</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="verify" id="tabVerify">Verify</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="sessions" id="tabSessions">Sessions</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="files" id="tabFiles">Files</button>
       </nav>
       <div class="tab-tools" id="diffTools">
         <div class="seg" role="group" aria-label="Diff layout">
@@ -99,6 +100,25 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
       <div class="empty">Verification output (typecheck &amp; test) will appear here after accepting edits.</div>
     </div>
 
+    <div class="panel" role="tabpanel" id="panel-files" aria-labelledby="tabFiles">
+      <div class="files-layout">
+        <aside class="tree-pane">
+          <div class="tree-toolbar">
+            <input id="fileSearch" type="search" placeholder="Filter files..." autocomplete="off" />
+            <button id="treeToggleBtn" type="button" class="sm ghost" title="Expand / Collapse All">±</button>
+            <button id="treeRefreshBtn" type="button" class="sm ghost" title="Refresh">↻</button>
+          </div>
+          <div id="fileTreeMeta" class="tree-meta"></div>
+          <div id="fileTree" class="tree-list"><div class="empty">Loading files...</div></div>
+        </aside>
+        <section class="preview-pane">
+          <div id="filePreviewHead" class="preview-head">
+            <span class="muted">Select a file to preview</span>
+          </div>
+          <div id="filePreviewBody" class="preview-body"><div class="empty">Click any file in the tree to inspect its contents.</div></div>
+        </section>
+      </div>
+    </div>
     <div class="panel" role="tabpanel" id="panel-sessions" aria-labelledby="tabSessions">
       <div class="sess-controls">
         <input id="sessSearch" class="input" type="search" placeholder="ค้นหา session หรือ prompt..." aria-label="Search sessions" />

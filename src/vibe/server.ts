@@ -9,7 +9,7 @@ import { loadDotEnv } from "./env.js";
 import { renderVibeHtml } from "./ui.js";
 import { runVibeTeamLoop } from "./team-loop.js";
 import type { StagedEdit, VibeEvent } from "./tools.js";
-import { resolveSafeRepoPath } from "../adapters/path-guard.js";
+import { isBinaryBuffer, isDeniedRelativePath, resolveSafeRepoPath } from "../adapters/path-guard.js";
 import {
   listSessions,
   loadSession,
@@ -326,6 +326,43 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && url.pathname === "/api/vibe/sessions") {
     sendJson(res, 200, { sessions: listSessions(repoRoot) });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/vibe/files") {
+    const files: Array<{ path: string; size: number; mtimeMs: number }> = [];
+    const MAX_FILES = 1000;
+    const walk = (dirAbs: string) => {
+      if (files.length >= MAX_FILES) return;
+      for (const entry of fs.readdirSync(dirAbs, { withFileTypes: true })) {
+        if (files.length >= MAX_FILES) return;
+        const full = path.join(dirAbs, entry.name);
+        const rel = path.relative(repoRoot, full).replace(/\\/g, "/");
+        if (isDeniedRelativePath(rel) || isDeniedRelativePath(`${rel}/`)) continue;
+        if (entry.isDirectory()) {
+          walk(full);
+        } else if (entry.isFile()) {
+          const st = fs.statSync(full);
+          files.push({ path: rel, size: st.size, mtimeMs: st.mtimeMs });
+        }
+      }
+    };
+    walk(repoRoot);
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    sendJson(res, 200, { files, truncated: files.length >= MAX_FILES });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/vibe/file") {
+    const rel = url.searchParams.get("path") ?? "";
+    const resolved = resolveSafeRepoPath(repoRoot, rel);
+    if (!resolved.ok) { sendJson(res, 403, { error: resolved.error }); return; }
+    if (!fs.existsSync(resolved.absPath)) { sendJson(res, 404, { error: "File not found" }); return; }
+    const st = fs.statSync(resolved.absPath);
+    if (!st.isFile() || st.size > 200_000) { sendJson(res, 400, { error: "File too large or not a file" }); return; }
+    const buf = fs.readFileSync(resolved.absPath);
+    if (isBinaryBuffer(buf)) { sendJson(res, 400, { error: "Binary file preview not supported" }); return; }
+    sendJson(res, 200, { path: resolved.relPosix, size: st.size, content: buf.toString("utf8") });
     return;
   }
 

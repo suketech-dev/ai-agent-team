@@ -57,6 +57,7 @@ function selectTab(name) {
   });
   el("diffTools").style.visibility = name === "diffs" ? "visible" : "hidden";
   if (name === "sessions") loadSessions();
+  if (name === "files") loadProjectFiles();
 }
 document.querySelectorAll(".tab").forEach((b) => {
   b.onclick = () => selectTab(b.dataset.tab);
