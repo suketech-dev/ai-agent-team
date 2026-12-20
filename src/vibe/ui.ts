@@ -23,7 +23,7 @@ export function renderVibeHtml(params: {
     --border-strong: #404040;
     --text: #ededed;
     --text-2: #a1a1a1;
-    --muted: #7a7a7a;
+    --muted: #8f8f8f;
     --cta-bg: #ededed;
     --cta-text: #000000;
     --cta-hover: #ffffff;
@@ -56,7 +56,7 @@ export function renderVibeHtml(params: {
     --border-strong: #cfcfcf;
     --text: #171717;
     --text-2: #525252;
-    --muted: #737373;
+    --muted: #5c5c5c;
     --cta-bg: #171717;
     --cta-text: #ffffff;
     --cta-hover: #000000;
@@ -1222,6 +1222,7 @@ async function openWorkspaceModal() {
 
 function closeWorkspaceModal() {
   el("wsModal").classList.remove("open");
+  el("wsBtn")?.focus();
 }
 
 async function switchWorkspace(targetPath) {

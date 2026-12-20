@@ -268,7 +268,7 @@ async function handleSseRun(
   };
 
   const abort = new AbortController();
-  req.on("close", () => abort.abort());
+  res.on("close", () => { if (!res.writableEnded) abort.abort(); });
 
   running = true;
   try {
