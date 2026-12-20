@@ -6,7 +6,8 @@
 - Start dev server: `npm run dev`
 
 ## Directory Map
-- `src/vibe/` — Core studio server, team loop, tools, session store, skills loader, and UI
+- `src/vibe/` — Core studio server, team loop, tools, session store, skills loader, and `ui.ts`
+- `src/vibe/ui/` — Split UI modules (`styles.ts`, `markup.ts`, `client-script.ts`)
 - `src/adapters/` — Repo search and path security guards
 - `skills/` — Role-based `SKILL.md` definitions (`data`, `design`, `engineering`, `orchestrator`, `product`, `qa`)
 - `tests/` — Vitest suites (`path-guard`, `vibe-security`, `vibe-tools`)
