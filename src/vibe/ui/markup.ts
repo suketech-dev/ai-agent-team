@@ -20,15 +20,16 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
 </header>
 
 <main>
+  <nav class="rail" id="rail" role="tablist" aria-orientation="vertical" aria-label="Views">
+  <button class="rail-btn" type="button" role="tab" tabindex="0" aria-selected="true" data-tab="files" id="tabFiles" data-label="Files" aria-label="Files"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+  <button class="rail-btn" type="button" role="tab" tabindex="-1" aria-selected="false" data-tab="diffs" id="tabDiffs" data-label="Diffs" aria-label="Diffs (0)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v8M8 8h8M8 18h8"/></svg><span class="rail-badge" id="diffBadge" hidden>0</span></button>
+  <button class="rail-btn" type="button" role="tab" tabindex="-1" aria-selected="false" data-tab="notes" id="tabNotes" data-label="Team Notes" aria-label="Team Notes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v14H7z"/><path d="M15 3v4h4M10 12h6M10 16h6"/></svg></button>
+  <button class="rail-btn" type="button" role="tab" tabindex="-1" aria-selected="false" data-tab="verify" id="tabVerify" data-label="Verify" aria-label="Verify"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></button>
+  <button class="rail-btn push" type="button" role="tab" tabindex="-1" aria-selected="false" data-tab="sessions" id="tabSessions" data-label="Sessions" aria-label="Sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+  </nav>
   <section class="right" aria-label="Workspace">
     <div class="topbar">
-      <nav class="tabs" role="tablist" aria-label="Views">
-        <button class="tab" role="tab" aria-selected="true" data-tab="files" id="tabFiles">Files</button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="diffs" id="tabDiffs">Diffs (0)</button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="notes" id="tabNotes">Team Notes</button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="verify" id="tabVerify">Verify</button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="sessions" id="tabSessions">Sessions</button>
-      </nav>
+      <span class="view-title" id="viewTitle">Files</span>
       <div class="tab-tools" id="diffTools" style="visibility:hidden;">
         <div class="seg" role="group" aria-label="Diff layout">
           <button type="button" id="viewUnified" class="active">Unified</button>

@@ -139,7 +139,7 @@ async function loadProjectFiles() {
     const res = await fetch("/api/vibe/files");
     const data = await res.json();
     allProjectFiles = data.files || [];
-    el("tabFiles").textContent = "Files (" + allProjectFiles.length + ")";
+    el("tabFiles").setAttribute("aria-label", "Files (" + allProjectFiles.length + ")");
     renderFileTree();
   } catch (err) {
     box.innerHTML = '<div class="prose fail">' + esc(err?.message || String(err)) + '</div>';
