@@ -1,3 +1,5 @@
+const escServer = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] ?? c));
+
 export function renderVibeHtml(params: {
   csrfToken: string;
   repoName: string;
@@ -268,13 +270,13 @@ export function renderVibeHtml(params: {
 <header role="banner">
   <div class="crumb">
     <div class="mark" aria-hidden="true">▲</div>
-    <span>${params.repoName}</span>
+    <span>${escServer(params.repoName)}</span>
     <span class="slash">/</span>
     <strong>Vibe Studio</strong>
     <span class="badge blue">Review-First</span>
   </div>
   <div class="meta">
-    <span class="badge">${params.modelName}</span>
+    <span class="badge">${escServer(params.modelName)}</span>
     <button id="themeBtn" class="ghost sm" type="button" aria-label="สลับธีม Light/Dark">Light</button>
   </div>
 </header>
@@ -445,8 +447,14 @@ async function acceptFiles(paths) {
     el("status").textContent += "\\n✓ Applied: " + data.applied.join(", ");
     el("panel-verify").innerHTML =
       '<div class="prose ' + (ok ? "ok" : "fail") + '">' + esc(lastVerifyOutput || "Applied") + '</div>';
-    el("acceptBtn").disabled = true;
-    el("rejectBtn").disabled = true;
+    data.applied.forEach((p) => {
+      const card = document.querySelector('[data-path="' + CSS.escape(p) + '"]');
+      const b = card?.querySelector(".accept-one-btn");
+      if (b) { b.disabled = true; b.textContent = "Applied"; }
+    });
+    const hasRemaining = Array.isArray(data.remainingPaths) && data.remainingPaths.length > 0;
+    el("acceptBtn").disabled = !hasRemaining;
+    el("rejectBtn").disabled = !hasRemaining;
     el("undoBtn").disabled = false;
     if (!ok) el("fixBtn").disabled = false;
   } catch (err) {

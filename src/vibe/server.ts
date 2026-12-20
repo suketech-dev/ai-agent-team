@@ -54,27 +54,51 @@ function sendJson(res: http.ServerResponse, code: number, payload: unknown): voi
   res.end(JSON.stringify(payload));
 }
 
-function applySession(record: SessionRecord, onlyPaths?: string[]): { applied: string[] } {
+function applySession(
+  record: SessionRecord,
+  onlyPaths?: string[]
+): { applied: string[]; remainingPaths: string[]; status: SessionRecord["status"] } {
+  const already = new Set(record.appliedPaths ?? []);
   const allowSet = onlyPaths && onlyPaths.length > 0 ? new Set(onlyPaths) : null;
-  const targets = allowSet ? record.edits.filter((e) => allowSet.has(e.path)) : record.edits;
-  if (targets.length === 0) throw new Error("No matching staged files selected");
+  const targets = record.edits.filter((e) => !already.has(e.path) && (!allowSet || allowSet.has(e.path)));
+  if (targets.length === 0) throw new Error("No unapplied matching staged files selected");
 
   const applied: string[] = [];
-  for (const edit of targets) {
-    const resolved = resolveSafeRepoPath(repoRoot, edit.path);
-    if (!resolved.ok) throw new Error(resolved.error);
-    if (edit.action === "delete") {
-      if (fs.existsSync(resolved.absPath)) fs.unlinkSync(resolved.absPath);
-    } else {
-      fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
-      fs.writeFileSync(resolved.absPath, edit.afterContent ?? "", "utf8");
+  const written: StagedEdit[] = [];
+  try {
+    for (const edit of targets) {
+      const resolved = resolveSafeRepoPath(repoRoot, edit.path);
+      if (!resolved.ok) throw new Error(resolved.error);
+      if (edit.action === "delete") {
+        if (fs.existsSync(resolved.absPath)) fs.unlinkSync(resolved.absPath);
+      } else {
+        fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
+        fs.writeFileSync(resolved.absPath, edit.afterContent ?? "", "utf8");
+      }
+      written.push(edit);
+      applied.push(resolved.relPosix);
     }
-    applied.push(resolved.relPosix);
+  } catch (err) {
+    for (const edit of written.reverse()) {
+      const resolved = resolveSafeRepoPath(repoRoot, edit.path);
+      if (!resolved.ok) continue;
+      if (edit.beforeContent === null) {
+        if (fs.existsSync(resolved.absPath)) fs.unlinkSync(resolved.absPath);
+      } else {
+        fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
+        fs.writeFileSync(resolved.absPath, edit.beforeContent, "utf8");
+      }
+    }
+    throw err;
   }
-  record.status = "applied";
-  record.appliedPaths = Array.from(new Set([...(record.appliedPaths ?? []), ...applied]));
+
+  record.appliedPaths = Array.from(new Set([...already, ...applied]));
+  const remainingPaths = record.edits
+    .map((e) => e.path)
+    .filter((p) => !record.appliedPaths.includes(p));
+  record.status = remainingPaths.length === 0 ? "applied" : "partial";
   saveSession(repoRoot, record);
-  return { applied };
+  return { applied, remainingPaths, status: record.status };
 }
 
 function undoSession(record: SessionRecord): { reverted: string[] } {
@@ -190,6 +214,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname.startsWith("/api/vibe/")) {
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://127.0.0.1:${PORT}` && origin !== `http://localhost:${PORT}`) {
+      sendJson(res, 403, { error: "Cross-origin request blocked" });
+      return;
+    }
     if (req.headers["x-vibe-token"] !== CSRF_TOKEN) {
       sendJson(res, 403, { error: "Invalid CSRF token" });
       return;
@@ -242,7 +271,7 @@ const server = http.createServer(async (req, res) => {
 
     try {
       if (url.pathname === "/api/vibe/accept") {
-        if (record.status !== "pending") {
+        if (record.status !== "pending" && record.status !== "partial") {
           sendJson(res, 409, { error: `Session is already ${record.status}` });
           return;
         }
@@ -263,7 +292,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (url.pathname === "/api/vibe/undo") {
-        if (record.status !== "applied") {
+        if (record.status !== "applied" && record.status !== "partial") {
           sendJson(res, 409, { error: `Session status is ${record.status}` });
           return;
         }

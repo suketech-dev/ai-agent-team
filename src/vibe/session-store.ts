@@ -7,7 +7,7 @@ export interface SessionRecord {
   prompt: string;
   mode: "team" | "fast";
   createdAt: string;
-  status: "pending" | "applied" | "rejected" | "reverted";
+  status: "pending" | "partial" | "applied" | "rejected" | "reverted";
   appliedPaths: string[];
   edits: StagedEdit[];
 }
@@ -18,6 +18,7 @@ function sessionsDir(repoRoot: string): string {
 
 function sessionFile(repoRoot: string, id: string): string {
   const safeId = id.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!safeId) throw new Error("Invalid session id");
   return path.join(sessionsDir(repoRoot), `${safeId}.json`);
 }
 
@@ -28,6 +29,7 @@ export function saveSession(repoRoot: string, record: SessionRecord): void {
 }
 
 export function loadSession(repoRoot: string, id: string): SessionRecord | null {
+  if (!id || !id.replace(/[^a-zA-Z0-9_-]/g, "")) return null;
   const file = sessionFile(repoRoot, id);
   if (!fs.existsSync(file)) return null;
   try {
