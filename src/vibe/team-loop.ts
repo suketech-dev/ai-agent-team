@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { GoogleGenAI, type Content, type FunctionDeclaration } from "@google/genai";
+import { runStagedAutoVerify } from "./auto-verify.js";
 import { loadRepoSkills, pickSkillsPrompt } from "./skills-loader.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -296,7 +297,42 @@ function buildMentionedFilesContext(repoRoot: string, rawPrompt: string): string
     onEvent: params.onEvent,
   });
 
-  const diffText = summarizeStagedDiffs(staged);
+  let verifyNote = "";
+  const maxTeamVerifyRetries = 2;
+  for (let attempt = 0; attempt <= maxTeamVerifyRetries; attempt++) {
+    if (params.signal?.aborted) throw new Error("Run cancelled by user");
+    if (staged.size === 0) break;
+    params.onEvent({ type: "status", sessionId, message: `Auto-verifying staged edits (attempt ${attempt + 1})...` });
+    const verify = await runStagedAutoVerify({ repoRoot: params.repoRoot, staged });
+    if (!verify || verify.passed) {
+      if (verify?.passed) verifyNote = `Auto-verify passed (${verify.command}, ${verify.durationMs}ms).`;
+      break;
+    }
+    if (attempt === maxTeamVerifyRetries) {
+      verifyNote = `Auto-verify failed (${verify.command}):\n${verify.output}`;
+      break;
+    }
+    params.onEvent({ type: "status", sessionId, message: `Auto-verify failed; retrying Builder (${attempt + 1}/${maxTeamVerifyRetries})...` });
+    const retryRes = await runRoleAgent({
+      ai: ai,
+      tools: VIBE_TOOL_DECLARATIONS,
+      sessionId,
+      maxSteps: 6,
+role: "Builder",
+      model: builderModel,
+      systemInstruction: [
+        "You are the Builder (Review-First). Fix the verification errors using edit_file or propose_edit.",
+        pickSkillsPrompt(skills, ["senior", "fullstack", "design", "engineer"], 2_500),
+      ].join("\n\n"),
+      userPrompt: `Task:\n${effectivePrompt}\n\nPlan:\n${plan}\n\nCurrent diffs:\n${summarizeStagedDiffs(staged)}\n\nVerification error (${verify.command}):\n${verify.output}`,
+      repoRoot: params.repoRoot,
+      staged,
+      signal: params.signal,
+      onEvent: params.onEvent,
+    });
+    verifyNote = `Retry ${attempt + 1}: ${retryRes}`;
+  }
+  const diffText = [summarizeStagedDiffs(staged), verifyNote].filter(Boolean).join("\n\n");
   const [reviewRes, qaRes] = await Promise.allSettled([
     runRoleAgent({
       ai,
