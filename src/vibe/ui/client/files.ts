@@ -93,6 +93,8 @@ function renderFileTree() {
 
 async function previewProjectFile(filePath) {
   activePreviewPath = filePath;
+  if (!openTabs.includes(filePath)) openTabs.push(filePath);
+  renderEditorTabs();
   el("fileTree").querySelectorAll(".tree-file").forEach((b) => {
     b.classList.toggle("active", b.getAttribute("data-file-path") === filePath);
   });
@@ -104,6 +106,7 @@ async function previewProjectFile(filePath) {
     const res = await fetch("/api/vibe/file?path=" + encodeURIComponent(filePath));
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Cannot load file");
+    if (activePreviewPath !== filePath) return;
     const b = getFileBadge(filePath);
     const kb = (data.size / 1024).toFixed(1) + " KB";
     head.innerHTML =
@@ -139,6 +142,7 @@ async function loadProjectFiles() {
     const res = await fetch("/api/vibe/files");
     const data = await res.json();
     allProjectFiles = data.files || [];
+    pruneEditorTabs();
     el("tabFiles").setAttribute("aria-label", "Files (" + allProjectFiles.length + ")");
     renderFileTree();
   } catch (err) {

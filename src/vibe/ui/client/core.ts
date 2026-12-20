@@ -26,6 +26,10 @@ function showToast(msg) {
 function setHeaderState(kind, label) {
   el("headerDot").className = "state-dot " + kind;
   el("headerStateText").textContent = label;
+  const sb = el("statusbar");
+  if (sb) sb.setAttribute("data-state", kind);
+  const sbt = el("sbStateText");
+  if (sbt) sbt.textContent = label;
 }
 
 function appendLog(text, kind) {
@@ -73,6 +77,8 @@ function setDiffCount(n) {
   if (b) { b.textContent = n > 99 ? "99+" : String(n); b.hidden = n === 0; }
   const t = el("tabDiffs");
   if (t) t.setAttribute("aria-label", "Diffs (" + n + ")");
+  const sbd = el("sbDiffs");
+  if (sbd) sbd.textContent = "Δ " + n + (n === 1 ? " file" : " files");
 }
 document.querySelectorAll("[data-tab]").forEach((b) => {
   b.onclick = () => selectTab(b.dataset.tab);
@@ -141,5 +147,21 @@ document.addEventListener("keydown", (e) => {
     setSidebarCollapsed(!m?.classList.contains("sidebar-collapsed"));
   }
 });
+
+(function initStatusBar() {
+  const label = el("repoNameLabel");
+  const out = el("sbWorkspaceName");
+  if (label && out) {
+    out.textContent = label.textContent;
+    new MutationObserver(() => { out.textContent = label.textContent; }).observe(label, { childList: true, characterData: true, subtree: true });
+  }
+  el("sbWorkspace")?.addEventListener("click", () => el("wsBtn").click());
+  el("sbPanel")?.addEventListener("click", () => el("sidebarToggleBtn").click());
+  const mode = el("modeSel");
+  const sbMode = el("sbMode");
+  const syncMode = () => { if (mode && sbMode) sbMode.textContent = mode.options[mode.selectedIndex].text; };
+  if (mode) mode.addEventListener("change", syncMode);
+  syncMode();
+})();
 `;
 }

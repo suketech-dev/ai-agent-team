@@ -14,6 +14,7 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
   <div class="meta">
     <span class="badge" id="headerState"><span class="state-dot ready" id="headerDot"></span><span id="headerStateText">Ready</span></span>
     <span class="badge">${escServer(params.modelName)}</span>
+    <button id="paletteBtn" class="ghost sm" type="button" title="Quick Open (⌘P) · Commands (⌘⇧P)" aria-label="Open command palette">⌘P</button>
     <button id="themeBtn" class="ghost sm" type="button" aria-label="สลับธีม Light/Dark">Light</button>
     <button id="sidebarToggleBtn" class="ghost sm" type="button" title="Toggle AI Panel (⌘B)" aria-label="Toggle AI Panel">◨</button>
   </div>
@@ -72,6 +73,7 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
           <div id="fileTreeMeta" class="tree-meta"></div>
         </aside>
         <section class="preview-pane">
+          <div id="editorTabs" class="editor-tabs" role="tablist" aria-label="Open files"></div>
           <div id="filePreviewHead" class="preview-head">
             <span class="muted">No file selected</span>
           </div>
@@ -154,6 +156,19 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
 
 </main>
 
+<footer class="statusbar" id="statusbar" data-state="ready" role="contentinfo">
+  <div class="sb-group">
+    <button class="sb-item sb-remote" id="sbWorkspace" type="button" title="สลับโปรเจกต์"><span aria-hidden="true">▣</span><span id="sbWorkspaceName">${escServer(params.repoName)}</span></button>
+    <span class="sb-item" id="sbState" role="status"><span class="sb-dot" aria-hidden="true"></span><span id="sbStateText">Ready</span></span>
+    <span class="sb-item" id="sbDiffs" title="Staged files">Δ 0 files</span>
+  </div>
+  <div class="sb-group">
+    <span class="sb-item" id="sbMode">Team · 4 agents</span>
+    <span class="sb-item">${escServer(params.modelName)}</span>
+    <button class="sb-item" id="sbPanel" type="button" title="Toggle AI Panel (⌘B)">AI Panel</button>
+  </div>
+</footer>
+
 <div id="wsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wsModalTitle">
   <div class="modal">
     <div class="modal-h">
@@ -166,12 +181,20 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
       </div>
       <div class="row">
         <input id="wsPathInput" class="input" type="text" style="flex:1;" placeholder="~/my-project หรือ /Users/.../project" aria-label="Target project path" />
-        <button id="wsSwitchBtn" class="primary" type="button">Switch</button>
+        <button id="wsSwitchBtn" class="primary" type="button">Browse</button>
       </div>
       <div id="wsError" class="ws-err" role="alert"></div>
       <div style="font-size:11.5px;color:var(--muted);">Recent projects</div>
       <div id="wsRecentList" class="ws-list"></div>
     </div>
+  </div>
+</div>
+
+<div id="palette" class="palette-backdrop" hidden>
+  <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
+    <input id="paletteInput" class="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="paletteList" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="พิมพ์ชื่อไฟล์ หรือพิมพ์ &gt; เพื่อใช้คำสั่ง" />
+    <div id="paletteList" class="palette-list" role="listbox"></div>
+    <div class="palette-foot">↑↓ เลือก · ↵ เปิด · Esc ปิด · &gt; คำสั่ง</div>
   </div>
 </div>
 

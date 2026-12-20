@@ -66,6 +66,7 @@ async function switchWorkspace(targetPath) {
     closeWorkspaceModal();
     allProjectFiles = [];
     activePreviewPath = "";
+    closeAllEditorTabs();
     if (document.querySelector('[data-tab="sessions"]')?.getAttribute("aria-selected") === "true") {
       loadSessions();
     }
@@ -83,7 +84,31 @@ async function switchWorkspace(targetPath) {
 el("wsBtn").onclick = openWorkspaceModal;
 el("wsCloseBtn").onclick = closeWorkspaceModal;
 el("wsModal").onclick = (e) => { if (e.target === el("wsModal")) closeWorkspaceModal(); };
-el("wsSwitchBtn").onclick = () => switchWorkspace(el("wsPathInput").value.trim());
+async function browseWorkspace() {
+  const errBox = el("wsError");
+  errBox.classList.remove("show");
+  el("wsSwitchBtn").disabled = true;
+  try {
+    const res = await fetch("/api/vibe/workspace/browse", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-vibe-token": TOKEN },
+      body: "{}",
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Cannot open folder picker");
+    if (!data.cancelled && data.path) {
+      el("wsPathInput").value = data.path;
+      await switchWorkspace(data.path);
+    }
+  } catch (err) {
+    errBox.textContent = err?.message || String(err);
+    errBox.classList.add("show");
+  } finally {
+    el("wsSwitchBtn").disabled = false;
+  }
+}
+
+el("wsSwitchBtn").onclick = browseWorkspace;
 el("wsPathInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); switchWorkspace(el("wsPathInput").value.trim()); }
 });`;
