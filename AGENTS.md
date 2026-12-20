@@ -19,6 +19,7 @@
   - `workspace.ts` — Workspace switcher modal and recent workspaces
   - `editor-tabs.ts` — Open-file tabs above the preview pane
   - `palette.ts` — Quick Open (⌘P) and Command Palette (⌘⇧P / F1)
+  - `bottom-panel.ts` — Resizable bottom panel (Activity Log, Team Notes, Verify), ⌘J toggle
 - `src/adapters/` — Repo search (`repo-search.ts`) and path security guards (`path-guard.ts`)
 - `skills/` — Role-based `SKILL.md` definitions (`data`, `design`, `engineering`, `orchestrator`, `product`, `qa`)
 - `tests/` — Vitest suites (`path-guard.test.ts`, `vibe-security.test.ts`, `vibe-tools.test.ts`, `vibe-ui.test.ts`)

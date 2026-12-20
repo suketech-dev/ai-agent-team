@@ -7,6 +7,7 @@ import { CLIENT_RUNNER } from "./client/runner.js";
 import { CLIENT_WORKSPACE } from "./client/workspace.js";
 import { CLIENT_EDITOR_TABS } from "./client/editor-tabs.js";
 import { CLIENT_PALETTE } from "./client/palette.js";
+import { CLIENT_BOTTOM_PANEL } from "./client/bottom-panel.js";
 
 export function renderVibeScript(params: { csrfToken: string }): string {
   return [
@@ -18,6 +19,7 @@ export function renderVibeScript(params: { csrfToken: string }): string {
     CLIENT_DIFFS,
     CLIENT_RUNNER,
     CLIENT_WORKSPACE,
+    CLIENT_BOTTOM_PANEL,
     CLIENT_PALETTE,
   ].join("\n\n");
 }

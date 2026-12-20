@@ -58,6 +58,7 @@ el("themeBtn").onclick = () => {
 
 const TAB_TITLES = { files: "Files", diffs: "Diffs", notes: "Team Notes", verify: "Verify", sessions: "Sessions" };
 function selectTab(name) {
+  if (name === "notes" || name === "verify" || name === "log") { showBottomTab(name); return; }
   document.querySelectorAll("[data-tab]").forEach((b) => {
     const on = b.dataset.tab === name;
     b.setAttribute("aria-selected", on ? "true" : "false");

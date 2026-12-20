@@ -158,4 +158,87 @@ el("treeToggleBtn")?.addEventListener("click", () => {
   renderFileTree();
 });
 loadProjectFiles();
+
+let atMatches = [];
+let atIndex = 0;
+let atRange = null;
+
+function closeAtMenu() {
+  const menu = el("atMenu");
+  if (menu) menu.classList.remove("open");
+  atMatches = [];
+  atRange = null;
+}
+
+function insertAtFile(filePath) {
+  const ta = el("prompt");
+  if (!ta || !atRange) return;
+  const val = ta.value;
+  const before = val.slice(0, atRange.start);
+  const after = val.slice(atRange.end);
+  const inserted = "@" + filePath + " ";
+  ta.value = before + inserted + after;
+  const pos = before.length + inserted.length;
+  ta.setSelectionRange(pos, pos);
+  ta.focus();
+  closeAtMenu();
+}
+
+function renderAtMenu() {
+  const menu = el("atMenu");
+  if (!menu || !atMatches.length) { closeAtMenu(); return; }
+  menu.innerHTML = atMatches.map((f, i) => {
+    const b = getFileBadge(f.path);
+    return '<button type="button" class="at-item' + (i === atIndex ? " active" : "") + '" data-at-idx="' + i + '">' +
+      '<span class="ext-badge ' + b.cls + '">' + esc(b.label) + '</span>' +
+      '<span class="at-item-path">' + esc(f.path) + '</span>' +
+    '</button>';
+  }).join("");
+  menu.classList.add("open");
+  menu.querySelectorAll(".at-item").forEach((btn) => {
+    btn.onmousedown = (e) => {
+      e.preventDefault();
+      const idx = Number(btn.getAttribute("data-at-idx"));
+      if (atMatches[idx]) insertAtFile(atMatches[idx].path);
+    };
+  });
+}
+
+el("prompt")?.addEventListener("input", () => {
+  const ta = el("prompt");
+  const pos = ta.selectionStart ?? 0;
+  const before = ta.value.slice(0, pos);
+  const m = before.match(/(?:^|\s)@([^\s@]*)$/);
+  if (!m) { closeAtMenu(); return; }
+  const q = m[1].toLowerCase();
+  const start = pos - m[1].length - 1;
+  atRange = { start, end: pos };
+  atMatches = allProjectFiles.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 8);
+  atIndex = 0;
+  renderAtMenu();
+});
+
+el("prompt")?.addEventListener("keydown", (e) => {
+  const menu = el("atMenu");
+  if (!menu || !menu.classList.contains("open")) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    atIndex = (atIndex + 1) % atMatches.length;
+    renderAtMenu();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    atIndex = (atIndex - 1 + atMatches.length) % atMatches.length;
+    renderAtMenu();
+  } else if (e.key === "Enter" || e.key === "Tab") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (atMatches[atIndex]) insertAtFile(atMatches[atIndex].path);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    closeAtMenu();
+  }
+});
+
+el("prompt")?.addEventListener("blur", () => setTimeout(closeAtMenu, 120));
 `;

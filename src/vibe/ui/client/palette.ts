@@ -9,6 +9,8 @@ export const CLIENT_PALETTE = `const PALETTE_COMMANDS = [
   { label: "View: Show Diffs", run: () => selectTab("diffs") },
   { label: "View: Show Team Notes", run: () => selectTab("notes") },
   { label: "View: Show Verify Output", run: () => selectTab("verify") },
+  { label: "View: Show Activity Log", run: () => selectTab("log") },
+  { label: "View: Toggle Panel", hint: "⌘J", run: () => toggleBottomPanel() },
   { label: "View: Show Sessions", run: () => selectTab("sessions") },
   { label: "View: Toggle AI Panel", hint: "⌘B", run: () => el("sidebarToggleBtn").click() },
   { label: "View: Toggle Light/Dark Theme", run: () => el("themeBtn").click() },

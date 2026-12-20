@@ -48,6 +48,7 @@ async function streamEndpoint(endpoint, body) {
   allCollapsed = false;
   el("toggleAllBtn").textContent = "Collapse All";
   resetPipeline();
+  showBottomTab("log");
   selectTab("diffs");
   setHeaderState("running", "Running...");
 
