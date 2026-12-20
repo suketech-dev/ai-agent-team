@@ -1,58 +1,58 @@
 export const VIBE_STYLES = `
   :root, [data-theme="dark"] {
-    --bg: #171717;
-    --surface: #1c1c1c;
-    --surface-2: #1f1f1f;
-    --surface-3: #262626;
-    --hover: #2e2e2e;
-    --border: #2e2e2e;
-    --border-subtle: #262626;
-    --border-strong: #363636;
-    --text: #ededed;
-    --text-2: #a0a0a0;
-    --muted: #838383;
-    --brand: #3ecf8e;
-    --brand-soft: rgba(62, 207, 142, .10);
-    --brand-line: rgba(62, 207, 142, .40);
-    --cta-bg: #006239;
-    --cta-text: #ffffff;
-    --cta-hover: #0a7a4a;
-    --ok: #3ecf8e;
-    --ok-soft: rgba(62, 207, 142, .10);
-    --ok-line: rgba(62, 207, 142, .28);
-    --ok-text: #6ee7b7;
-    --err: #e5484d;
-    --err-soft: rgba(229, 72, 77, .12);
-    --err-line: rgba(229, 72, 77, .28);
-    --err-text: #ff9592;
-    --warn: #f5a623;
-    --warn-soft: rgba(245, 166, 35, .12);
-    --warn-text: #fcd34d;
-    --blue: #3291ff;
-    --blue-soft: rgba(50, 145, 255, .14);
-    --blue-line: rgba(50, 145, 255, .32);
-    --code-bg: #131313;
-    --grid-dot: rgba(255, 255, 255, .04);
+    --bg: #191919;
+    --surface: #202020;
+    --surface-2: #252525;
+    --surface-3: #2f2f2f;
+    --hover: rgba(255, 255, 255, 0.055);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-subtle: rgba(255, 255, 255, 0.06);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #e3e2de;
+    --text-2: #9b9a97;
+    --muted: #73726e;
+    --brand: #4dab9a;
+    --brand-soft: rgba(77, 171, 154, 0.14);
+    --brand-line: rgba(77, 171, 154, 0.35);
+    --cta-bg: #2b6f63;
+    --cta-text: #e3e2de;
+    --cta-hover: #358576;
+    --ok: #4dab9a;
+    --ok-soft: rgba(77, 171, 154, 0.14);
+    --ok-line: rgba(77, 171, 154, 0.32);
+    --ok-text: #88d4c5;
+    --err: #d44e4e;
+    --err-soft: rgba(212, 78, 78, 0.14);
+    --err-line: rgba(212, 78, 78, 0.32);
+    --err-text: #e69a9a;
+    --warn: #cb912f;
+    --warn-soft: rgba(203, 145, 47, 0.14);
+    --warn-text: #e3be78;
+    --blue: #529cca;
+    --blue-soft: rgba(82, 156, 202, 0.16);
+    --blue-line: rgba(82, 156, 202, 0.35);
+    --code-bg: #151515;
+    --grid-dot: rgba(255, 255, 255, 0.03);
     --shadow: 0 12px 32px rgba(0, 0, 0, .5);
   }
   [data-theme="light"] {
-    --bg: #fcfcfc;
-    --surface: #f8f9fa;
-    --surface-2: #f1f3f5;
-    --surface-3: #e9ecef;
-    --hover: #e6e8eb;
-    --border: #e6e8eb;
-    --border-subtle: #eceef0;
-    --border-strong: #c1c8cd;
-    --text: #11181c;
-    --text-2: #5b6369;
-    --muted: #6f777d;
-    --brand: #0f8f5a;
-    --brand-soft: rgba(15, 143, 90, .08);
-    --brand-line: rgba(15, 143, 90, .32);
-    --cta-bg: #3ecf8e;
-    --cta-text: #0b1f15;
-    --cta-hover: #34b97d;
+    --bg: #ffffff;
+    --surface: #ffffff;
+    --surface-2: #f7f6f3;
+    --surface-3: #efede9;
+    --hover: rgba(55, 53, 47, 0.05);
+    --border: rgba(55, 53, 47, 0.12);
+    --border-subtle: rgba(55, 53, 47, 0.07);
+    --border-strong: rgba(55, 53, 47, 0.24);
+    --text: #37352f;
+    --text-2: #787774;
+    --muted: #9b9a97;
+    --brand: #2e7d6b;
+    --brand-soft: rgba(46, 125, 107, 0.10);
+    --brand-line: rgba(46, 125, 107, 0.30);
+    --cta-bg: #2e7d6b;
+    --cta-text: #ffffff;
+    --cta-hover: #256859;
     --ok: #047857;
     --ok-soft: rgba(16, 185, 129, .10);
     --ok-line: rgba(16, 185, 129, .26);
@@ -884,4 +884,43 @@ export const VIBE_STYLES = `
   .composer-sec { flex: 1; min-height: 0; border-top: 0; }
   #prompt { flex: 1; min-height: 104px; max-height: none; resize: none; }
   @media (prefers-reduced-motion: reduce) { .bp-resizer { transition: none; } }
+
+/* notion-statusbar */
+.statusbar, .status-bar, [class*="status-bar"] {
+  background: var(--surface) !important;
+  color: var(--text-2) !important;
+  border-top: 1px solid var(--border) !important;
+}
+
+  /* notion-markup-aligned-polish */
+  .rail { background: var(--bg); border-right: 1px solid var(--border-subtle); }
+  .sidebar { background: var(--surface); border-right: 1px solid var(--border-subtle); }
+  .preview-pane { background: var(--surface-2); }
+  .bottom-panel { background: var(--surface); border-top: 1px solid var(--border); }
+  .action-dock { background: var(--surface-2); border-top: 1px solid var(--border-subtle); }
+
+  .statusbar,
+  .statusbar[data-state],
+  .statusbar[data-state="ready"] {
+    background: var(--bg);
+    color: var(--text-2);
+    border-top: 1px solid var(--border);
+  }
+  .statusbar .sb-dot { background: var(--ok); }
+
+  .dock-actions button.success,
+  #acceptBtn.success {
+    background: var(--ok-soft);
+    color: var(--ok-text);
+    border: 1px solid var(--ok-line);
+  }
+  .dock-actions button.success:hover:not(:disabled),
+  #acceptBtn.success:hover:not(:disabled) {
+    background: rgba(94, 194, 176, 0.24);
+  }
+  .dock-actions button:disabled,
+  #acceptBtn:disabled {
+    opacity: 0.42;
+  }
 `;
+
