@@ -1,0 +1,270 @@
+import { randomUUID } from "node:crypto";
+import { GoogleGenAI, type Content, type FunctionDeclaration } from "@google/genai";
+import { loadRepoSkills, pickSkillsPrompt } from "./skills-loader.js";
+import {
+  VIBE_TOOL_DECLARATIONS,
+  executeVibeTool,
+  type StagedEdit,
+  type VibeEvent,
+} from "./tools.js";
+import type { VibeRunResult } from "./agent-loop.js";
+
+const READ_ONLY_TOOLS: FunctionDeclaration[] = VIBE_TOOL_DECLARATIONS.filter(
+  (t) => t.name === "list_files" || t.name === "search_code" || t.name === "read_file"
+);
+
+const WRITE_TOOLS: FunctionDeclaration[] = VIBE_TOOL_DECLARATIONS;
+const CALL_TIMEOUT_MS = 45_000;
+const ESM_RULE =
+  'This repo uses ESM ("type": "module"). ALWAYS include .js extensions on relative TypeScript imports (e.g. import { x } from "../src/utils/foo.js").';
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); }
+    );
+  });
+}
+
+async function runRoleAgent(params: {
+  ai: GoogleGenAI;
+  model: string;
+  role: string;
+  systemInstruction: string;
+  userPrompt: string;
+  tools: FunctionDeclaration[];
+  repoRoot: string;
+  staged: Map<string, StagedEdit>;
+  sessionId: string;
+  maxSteps: number;
+  signal?: AbortSignal;
+  onEvent: (ev: VibeEvent) => void;
+}): Promise<string> {
+  const started = Date.now();
+  const emitWithSession = (ev: VibeEvent) => params.onEvent({ ...ev, sessionId: params.sessionId });
+
+  emitWithSession({ type: "status", message: `[${params.role}] started (${params.model})` });
+  const contents: Content[] = [{ role: "user", parts: [{ text: params.userPrompt }] }];
+
+  for (let step = 0; step < params.maxSteps; step++) {
+    if (params.signal?.aborted) throw new Error("Run cancelled by user");
+
+    const res = await withTimeout(
+      params.ai.models.generateContent({
+        model: params.model,
+        contents,
+        config: {
+          systemInstruction: params.systemInstruction,
+          maxOutputTokens: 2048,
+          tools: [{ functionDeclarations: params.tools }],
+        },
+      }),
+      CALL_TIMEOUT_MS,
+      `${params.role} step ${step + 1}`
+    );
+
+    const candidateContent = res.candidates?.[0]?.content;
+    if (candidateContent) contents.push(candidateContent);
+
+    const calls = res.functionCalls ?? [];
+    if (calls.length === 0) {
+      const sec = ((Date.now() - started) / 1000).toFixed(1);
+      emitWithSession({ type: "status", message: `[${params.role}] done in ${sec}s` });
+      return (res.text ?? "").trim();
+    }
+
+    const responseParts = [];
+    for (const call of calls) {
+      const toolName = call.name ?? "";
+      const args = (call.args ?? {}) as Record<string, unknown>;
+      emitWithSession({
+        type: "tool_call",
+        tool: `${params.role}:${toolName}`,
+        args: toolName === "propose_edit" ? { path: args.path, reason: args.reason } : args,
+      });
+      const result = executeVibeTool(
+        params.repoRoot,
+        params.staged,
+        toolName,
+        args,
+        emitWithSession
+      );
+      responseParts.push({ functionResponse: { name: toolName, response: result } });
+    }
+    contents.push({ role: "user", parts: responseParts });
+  }
+
+  const sec = ((Date.now() - started) / 1000).toFixed(1);
+  emitWithSession({
+    type: "status",
+    message: `[${params.role}] stopped at max steps (${params.maxSteps}) in ${sec}s`,
+  });
+  return `[${params.role}] reached max steps.`;
+}
+
+function summarizeStagedDiffs(staged: Map<string, StagedEdit>): string {
+  if (staged.size === 0) return "No staged edits yet.";
+  const chunks: string[] = [];
+  for (const edit of staged.values()) {
+    chunks.push(`### ${edit.path} (${edit.action}) - ${edit.reason}\n${edit.diff.slice(0, 3_000)}`);
+  }
+  return chunks.join("\n\n");
+}
+
+export async function runVibeTeamLoop(params: {
+  repoRoot: string;
+  prompt: string;
+  mode?: "fast" | "team";
+  apiKey?: string;
+  signal?: AbortSignal;
+  onEvent: (ev: VibeEvent) => void;
+}): Promise<VibeRunResult> {
+  const apiKey = params.apiKey ?? process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === "your_free_tier_api_key_here") {
+    throw new Error("Missing GEMINI_API_KEY in .env");
+  }
+
+  const builderModel = process.env.VIBE_MODEL ?? "gemini-3.8-flash";
+  const fastModel = process.env.VIBE_FAST_MODEL ?? "gemini-3.5-flash-lite";
+  const mode = params.mode ?? (process.env.VIBE_MODE === "fast" ? "fast" : "team");
+  const sessionId = randomUUID().slice(0, 8);
+  const ai = new GoogleGenAI({ apiKey });
+  const staged = new Map<string, StagedEdit>();
+  const skills = loadRepoSkills(params.repoRoot);
+  const totalStart = Date.now();
+
+  params.onEvent({
+    type: "status",
+    sessionId,
+    message: `Mode: ${mode} | Builder: ${builderModel} | Fast: ${fastModel} | Skills: ${skills.size}`,
+  });
+
+  const builderSkills = pickSkillsPrompt(skills, ["senior", "fullstack", "design", "engineer"], 2_500);
+
+  if (mode === "fast") {
+    const notes = await runRoleAgent({
+      ai,
+      model: builderModel,
+      role: "builder",
+      systemInstruction: [
+        "You are a fast, concise Senior TypeScript/Node.js coding agent (Review-First mode).",
+        ESM_RULE,
+        "Inspect only the necessary files, then call propose_edit.",
+        "Never claim files are written to disk.",
+        builderSkills,
+      ].join("\n\n"),
+      userPrompt: params.prompt,
+      tools: WRITE_TOOLS,
+      repoRoot: params.repoRoot,
+      staged,
+      sessionId,
+      maxSteps: 5,
+      signal: params.signal,
+      onEvent: params.onEvent,
+    });
+    const stagedEdits = Array.from(staged.values());
+    const sec = ((Date.now() - totalStart) / 1000).toFixed(1);
+    const summary = `[Fast Builder - ${sec}s]\n${notes}\n\nReady: ${stagedEdits.length} staged edit(s).`;
+    params.onEvent({ type: "message", sessionId, message: summary });
+    params.onEvent({ type: "done", sessionId, message: `${stagedEdits.length} staged edit(s) in ${sec}s` });
+    return { sessionId, model: builderModel, summary, stagedEdits };
+  }
+
+  const architectSkills = pickSkillsPrompt(skills, ["architect", "system-design", "spec", "product"], 2_000);
+  const reviewerSkills = pickSkillsPrompt(skills, ["review", "security", "accessib", "debug"], 2_000);
+  const qaSkills = pickSkillsPrompt(skills, ["test", "qa"], 1_500);
+
+  const plan = await runRoleAgent({
+    ai,
+    model: fastModel,
+    role: "architect",
+    systemInstruction: [
+      "You are the Architect. Output a brief bullet plan (files to edit/create and key logic). Be concise.",
+      ESM_RULE,
+      architectSkills,
+    ].join("\n\n"),
+    userPrompt: params.prompt,
+    tools: READ_ONLY_TOOLS,
+    repoRoot: params.repoRoot,
+    staged,
+    sessionId,
+    maxSteps: 3,
+    signal: params.signal,
+    onEvent: params.onEvent,
+  });
+
+  const buildNotes = await runRoleAgent({
+    ai,
+    model: builderModel,
+    role: "builder",
+    systemInstruction: [
+      "You are the Builder (Review-First). Follow the plan and call propose_edit promptly.",
+      ESM_RULE,
+      "Do not claim files are saved to disk.",
+      builderSkills,
+    ].join("\n\n"),
+    userPrompt: `Task:\n${params.prompt}\n\nPlan:\n${plan}`,
+    tools: WRITE_TOOLS,
+    repoRoot: params.repoRoot,
+    staged,
+    sessionId,
+    maxSteps: 5,
+    signal: params.signal,
+    onEvent: params.onEvent,
+  });
+
+  const diffText = summarizeStagedDiffs(staged);
+  const [review, qaNotes] = await Promise.all([
+    runRoleAgent({
+      ai,
+      model: fastModel,
+      role: "reviewer",
+      systemInstruction: [
+        "Review these staged diffs concisely. Check that relative TypeScript imports include .js extensions (ESM).",
+        "Start with VERDICT: APPROVED or VERDICT: NEEDS_FIX.",
+        reviewerSkills,
+      ].join("\n\n"),
+      userPrompt: `Task:\n${params.prompt}\n\nDiffs:\n${diffText}`,
+      tools: READ_ONLY_TOOLS,
+      repoRoot: params.repoRoot,
+      staged,
+      sessionId,
+      maxSteps: 2,
+      signal: params.signal,
+      onEvent: params.onEvent,
+    }),
+    runRoleAgent({
+      ai,
+      model: fastModel,
+      role: "qa",
+      systemInstruction: [
+        "Write a concise 3-bullet verification checklist for these staged diffs (do not call write tools).",
+        qaSkills,
+      ].join("\n\n"),
+      userPrompt: `Task:\n${params.prompt}\n\nDiffs:\n${diffText}`,
+      tools: READ_ONLY_TOOLS,
+      repoRoot: params.repoRoot,
+      staged,
+      sessionId,
+      maxSteps: 2,
+      signal: params.signal,
+      onEvent: params.onEvent,
+    }),
+  ]);
+
+  const stagedEdits = Array.from(staged.values());
+  const sec = ((Date.now() - totalStart) / 1000).toFixed(1);
+  const summary = [
+    `[Architect]\n${plan}`,
+    `\n[Builder]\n${buildNotes}`,
+    `\n[Reviewer]\n${review}`,
+    `\n[QA Checklist]\n${qaNotes}`,
+    `\nDone in ${sec}s — ${stagedEdits.length} staged edit(s). Click Accept All to write.`,
+  ].join("\n");
+
+  params.onEvent({ type: "message", sessionId, message: summary });
+  params.onEvent({ type: "done", sessionId, message: `${stagedEdits.length} staged edit(s) in ${sec}s` });
+  return { sessionId, model: `${builderModel} + ${fastModel}`, summary, stagedEdits };
+}

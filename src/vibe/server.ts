@@ -1,0 +1,284 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { loadDotEnv } from "./env.js";
+import { renderVibeHtml } from "./ui.js";
+import { runVibeTeamLoop } from "./team-loop.js";
+import type { StagedEdit, VibeEvent } from "./tools.js";
+import { resolveSafeRepoPath } from "../adapters/path-guard.js";
+import {
+  listSessions,
+  loadSession,
+  saveSession,
+  type SessionRecord,
+} from "./session-store.js";
+
+const execFileAsync = promisify(execFile);
+const repoRoot = process.cwd();
+loadDotEnv(repoRoot);
+
+const PORT = Number(process.env.VIBE_PORT ?? "4174");
+const CSRF_TOKEN = randomBytes(16).toString("hex");
+const MAX_BODY_BYTES = 262_144;
+let running = false;
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let bytes = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => {
+      bytes += chunk.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
+        req.destroy();
+        reject(new Error("Request body too large"));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as Record<string, unknown>);
+      } catch {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res: http.ServerResponse, code: number, payload: unknown): void {
+  res.writeHead(code, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(payload));
+}
+
+function applySession(record: SessionRecord, onlyPaths?: string[]): { applied: string[] } {
+  const allowSet = onlyPaths && onlyPaths.length > 0 ? new Set(onlyPaths) : null;
+  const targets = allowSet ? record.edits.filter((e) => allowSet.has(e.path)) : record.edits;
+  if (targets.length === 0) throw new Error("No matching staged files selected");
+
+  const applied: string[] = [];
+  for (const edit of targets) {
+    const resolved = resolveSafeRepoPath(repoRoot, edit.path);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (edit.action === "delete") {
+      if (fs.existsSync(resolved.absPath)) fs.unlinkSync(resolved.absPath);
+    } else {
+      fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
+      fs.writeFileSync(resolved.absPath, edit.afterContent ?? "", "utf8");
+    }
+    applied.push(resolved.relPosix);
+  }
+  record.status = "applied";
+  record.appliedPaths = Array.from(new Set([...(record.appliedPaths ?? []), ...applied]));
+  saveSession(repoRoot, record);
+  return { applied };
+}
+
+function undoSession(record: SessionRecord): { reverted: string[] } {
+  const appliedSet = new Set(
+    record.appliedPaths && record.appliedPaths.length > 0
+      ? record.appliedPaths
+      : record.edits.map((e) => e.path)
+  );
+  const reverted: string[] = [];
+  for (const edit of record.edits) {
+    if (!appliedSet.has(edit.path)) continue;
+    const resolved = resolveSafeRepoPath(repoRoot, edit.path);
+    if (!resolved.ok) throw new Error(resolved.error);
+    if (edit.beforeContent === null) {
+      if (fs.existsSync(resolved.absPath)) fs.unlinkSync(resolved.absPath);
+    } else {
+      fs.mkdirSync(path.dirname(resolved.absPath), { recursive: true });
+      fs.writeFileSync(resolved.absPath, edit.beforeContent, "utf8");
+    }
+    reverted.push(resolved.relPosix);
+  }
+  record.status = "reverted";
+  saveSession(repoRoot, record);
+  return { reverted };
+}
+
+async function runVerifyChecks(): Promise<{ ok: boolean; output: string }> {
+  const logs: string[] = [];
+  for (const script of ["typecheck", "test"]) {
+    try {
+      const { stdout, stderr } = await execFileAsync("npm", ["run", script], {
+        cwd: repoRoot,
+        timeout: 60_000,
+        maxBuffer: 512_000,
+      });
+      logs.push(`PASS: npm run ${script}\n${(stdout || stderr || "").trim().slice(-800)}`);
+    } catch (err: unknown) {
+      const e = err as { stdout?: string; stderr?: string; message?: string };
+      logs.push(`FAIL: npm run ${script}\n${(e.stdout || e.stderr || e.message || "").trim().slice(-1200)}`);
+      return { ok: false, output: logs.join("\n\n") };
+    }
+  }
+  return { ok: true, output: logs.join("\n\n") };
+}
+
+async function handleSseRun(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  prompt: string,
+  mode: "team" | "fast"
+): Promise<void> {
+  if (running) {
+    sendJson(res, 409, { error: "Another Vibe run is already in progress" });
+    return;
+  }
+
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+  const emit = (ev: VibeEvent) => {
+    res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  };
+
+  const abort = new AbortController();
+  req.on("close", () => abort.abort());
+
+  running = true;
+  try {
+    const result = await runVibeTeamLoop({
+      repoRoot,
+      prompt,
+      mode,
+      signal: abort.signal,
+      onEvent: emit,
+    });
+    saveSession(repoRoot, {
+      id: result.sessionId,
+      prompt,
+      mode,
+      createdAt: new Date().toISOString(),
+      status: "pending",
+      appliedPaths: [],
+      edits: result.stagedEdits,
+    });
+  } catch (err) {
+    emit({ type: "error", message: err instanceof Error ? err.message : String(err) });
+  } finally {
+    running = false;
+    res.end();
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", `http://127.0.0.1:${PORT}`);
+
+  if (req.method === "GET" && url.pathname === "/") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(
+      renderVibeHtml({
+        csrfToken: CSRF_TOKEN,
+        repoName: path.basename(repoRoot),
+        modelName: process.env.VIBE_MODEL ?? "gemini-3.8-flash",
+      })
+    );
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/vibe/sessions") {
+    sendJson(res, 200, { sessions: listSessions(repoRoot) });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname.startsWith("/api/vibe/")) {
+    if (req.headers["x-vibe-token"] !== CSRF_TOKEN) {
+      sendJson(res, 403, { error: "Invalid CSRF token" });
+      return;
+    }
+
+    let body: Record<string, unknown>;
+    try {
+      body = await readJsonBody(req);
+    } catch (err) {
+      sendJson(res, 400, { error: String(err) });
+      return;
+    }
+
+    if (url.pathname === "/api/vibe/run") {
+      const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+      const mode = body.mode === "fast" ? "fast" : "team";
+      if (!prompt) {
+        sendJson(res, 400, { error: "prompt is required" });
+        return;
+      }
+      await handleSseRun(req, res, prompt, mode);
+      return;
+    }
+
+    if (url.pathname === "/api/vibe/fix") {
+      const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+      const verifyOutput = typeof body.verifyOutput === "string" ? body.verifyOutput.trim() : "";
+      const prev = loadSession(repoRoot, sessionId);
+      if (!prev) {
+        sendJson(res, 404, { error: "Session not found" });
+        return;
+      }
+      const fixPrompt = [
+        `Fix the verification failure from the previous edits.`,
+        `Original task: ${prev.prompt}`,
+        `Files touched: ${prev.edits.map((e) => e.path).join(", ")}`,
+        `Verification output:\n${verifyOutput.slice(0, 4_000)}`,
+        `Keep the fix minimal and include .js extensions on relative ESM imports.`,
+      ].join("\n\n");
+      await handleSseRun(req, res, fixPrompt, "fast");
+      return;
+    }
+
+    const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+    const record = loadSession(repoRoot, sessionId);
+    if (!record) {
+      sendJson(res, 404, { error: "Session not found" });
+      return;
+    }
+
+    try {
+      if (url.pathname === "/api/vibe/accept") {
+        if (record.status !== "pending") {
+          sendJson(res, 409, { error: `Session is already ${record.status}` });
+          return;
+        }
+        const onlyPaths = Array.isArray(body.paths)
+          ? body.paths.filter((p): p is string => typeof p === "string")
+          : undefined;
+        const appliedResult = applySession(record, onlyPaths);
+        const verify = await runVerifyChecks();
+        sendJson(res, 200, { ...appliedResult, verify });
+        return;
+      }
+
+      if (url.pathname === "/api/vibe/reject") {
+        record.status = "rejected";
+        saveSession(repoRoot, record);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (url.pathname === "/api/vibe/undo") {
+        if (record.status !== "applied") {
+          sendJson(res, 409, { error: `Session status is ${record.status}` });
+          return;
+        }
+        sendJson(res, 200, undoSession(record));
+        return;
+      }
+    } catch (err) {
+      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+  }
+
+  sendJson(res, 404, { error: "Not found" });
+});
+
+server.listen(PORT, "127.0.0.1", () => {
+  console.log(`Vibe Coding Studio v2 ready at http://127.0.0.1:${PORT}`);
+});

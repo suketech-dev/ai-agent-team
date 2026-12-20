@@ -1,0 +1,208 @@
+import fs from "node:fs";
+import path from "node:path";
+import { Type, type FunctionDeclaration } from "@google/genai";
+import {
+  isBinaryBuffer,
+  isDeniedRelativePath,
+  resolveSafeRepoPath,
+} from "../adapters/path-guard.js";
+import { searchRepoFiles } from "../adapters/repo-search.js";
+import { buildLineDiff } from "../adapters/repo-writer.js";
+
+export interface StagedEdit {
+  path: string;
+  action: "create" | "update" | "delete";
+  reason: string;
+  beforeContent: string | null;
+  afterContent: string | null;
+  diff: string;
+}
+
+export interface VibeEvent {
+  type: "status" | "tool_call" | "staged_edit" | "message" | "error" | "done";
+  message?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
+  edit?: StagedEdit;
+  sessionId?: string;
+}
+
+const MAX_READ_BYTES = 200_000;
+const MAX_WRITE_BYTES = 262_144;
+const MAX_LIST_FILES = 300;
+
+export const VIBE_TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: "list_files",
+    description: "List safe project files inside the repository.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        subdir: { type: Type.STRING, description: "Optional relative subdirectory, e.g. src/ui" },
+      },
+    },
+  },
+  {
+    name: "search_code",
+    description: "Search text across safe repository files.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: "Text query to search" },
+        caseSensitive: { type: Type.BOOLEAN },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "read_file",
+    description: "Read a safe UTF-8 file from the repository or its staged version.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        path: { type: Type.STRING, description: "Relative file path, e.g. src/config.ts" },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "propose_edit",
+    description: "Stage a full-file create or update for user review (does NOT write to disk until accepted).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        path: { type: Type.STRING, description: "Relative file path" },
+        reason: { type: Type.STRING, description: "Short explanation of why this file changes" },
+        content: { type: Type.STRING, description: "Complete new UTF-8 file content" },
+      },
+      required: ["path", "reason", "content"],
+    },
+  },
+  {
+    name: "propose_delete",
+    description: "Stage a file deletion for user review (does NOT delete until accepted).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        path: { type: Type.STRING, description: "Relative file path" },
+        reason: { type: Type.STRING, description: "Short explanation of why this file is deleted" },
+      },
+      required: ["path", "reason"],
+    },
+  },
+];
+
+function walkSafeFiles(repoRoot: string, dirAbs: string, out: string[]): void {
+  if (out.length >= MAX_LIST_FILES) return;
+  const entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+  for (const entry of entries) {
+    if (out.length >= MAX_LIST_FILES) return;
+    const full = path.join(dirAbs, entry.name);
+    const rel = path.relative(repoRoot, full).replace(/\\/g, "/");
+    if (isDeniedRelativePath(rel) || isDeniedRelativePath(`${rel}/`)) continue;
+    if (entry.isDirectory()) {
+      walkSafeFiles(repoRoot, full, out);
+    } else if (entry.isFile()) {
+      out.push(rel);
+    }
+  }
+}
+
+export function executeVibeTool(
+  repoRoot: string,
+  staged: Map<string, StagedEdit>,
+  name: string,
+  rawArgs: Record<string, unknown>,
+  onEvent: (ev: VibeEvent) => void
+): Record<string, unknown> {
+  if (name === "list_files") {
+    const subdir = typeof rawArgs.subdir === "string" ? rawArgs.subdir.trim() : "";
+    let startAbs = repoRoot;
+    if (subdir) {
+      const resolved = resolveSafeRepoPath(repoRoot, subdir);
+      if (!resolved.ok) return { error: resolved.error };
+      startAbs = resolved.absPath;
+    }
+    if (!fs.existsSync(startAbs)) return { error: `Directory not found: ${subdir}` };
+    const files: string[] = [];
+    walkSafeFiles(repoRoot, startAbs, files);
+    return { files, truncated: files.length >= MAX_LIST_FILES };
+  }
+
+  if (name === "search_code") {
+    const query = typeof rawArgs.query === "string" ? rawArgs.query : "";
+    if (!query.trim()) return { error: "query is required" };
+    return searchRepoFiles(repoRoot, query, {
+      caseSensitive: rawArgs.caseSensitive === true,
+      maxMatches: 40,
+    }) as unknown as Record<string, unknown>;
+  }
+
+  if (name === "read_file") {
+    const rel = typeof rawArgs.path === "string" ? rawArgs.path : "";
+    const resolved = resolveSafeRepoPath(repoRoot, rel);
+    if (!resolved.ok) return { error: resolved.error };
+    const existingStaged = staged.get(resolved.relPosix);
+    if (existingStaged) {
+      if (existingStaged.action === "delete") return { error: "File is staged for deletion" };
+      return { path: resolved.relPosix, staged: true, content: existingStaged.afterContent ?? "" };
+    }
+    if (!fs.existsSync(resolved.absPath)) return { error: `File not found: ${resolved.relPosix}` };
+    const buf = fs.readFileSync(resolved.absPath);
+    if (isBinaryBuffer(buf)) return { error: "Binary file cannot be read as UTF-8" };
+    if (buf.byteLength > MAX_READ_BYTES) {
+      return { error: `File exceeds ${MAX_READ_BYTES} bytes limit` };
+    }
+    return { path: resolved.relPosix, staged: false, content: buf.toString("utf8") };
+  }
+
+  if (name === "propose_edit") {
+    const rel = typeof rawArgs.path === "string" ? rawArgs.path : "";
+    const reason = typeof rawArgs.reason === "string" ? rawArgs.reason.trim() : "Proposed edit";
+    const content = typeof rawArgs.content === "string" ? rawArgs.content : null;
+    if (content === null) return { error: "content must be a string" };
+    if (Buffer.byteLength(content, "utf8") > MAX_WRITE_BYTES) {
+      return { error: `Content exceeds ${MAX_WRITE_BYTES} bytes limit` };
+    }
+    const resolved = resolveSafeRepoPath(repoRoot, rel);
+    if (!resolved.ok) return { error: resolved.error };
+
+    const beforeContent = fs.existsSync(resolved.absPath)
+      ? fs.readFileSync(resolved.absPath, "utf8")
+      : null;
+    const action: StagedEdit["action"] = beforeContent === null ? "create" : "update";
+    const edit: StagedEdit = {
+      path: resolved.relPosix,
+      action,
+      reason,
+      beforeContent,
+      afterContent: content,
+      diff: buildLineDiff(beforeContent, content),
+    };
+    staged.set(resolved.relPosix, edit);
+    onEvent({ type: "staged_edit", edit });
+    return { ok: true, staged: true, path: resolved.relPosix, action };
+  }
+
+  if (name === "propose_delete") {
+    const rel = typeof rawArgs.path === "string" ? rawArgs.path : "";
+    const reason = typeof rawArgs.reason === "string" ? rawArgs.reason.trim() : "Proposed deletion";
+    const resolved = resolveSafeRepoPath(repoRoot, rel);
+    if (!resolved.ok) return { error: resolved.error };
+    if (!fs.existsSync(resolved.absPath)) return { error: `File not found: ${resolved.relPosix}` };
+    const beforeContent = fs.readFileSync(resolved.absPath, "utf8");
+    const edit: StagedEdit = {
+      path: resolved.relPosix,
+      action: "delete",
+      reason,
+      beforeContent,
+      afterContent: null,
+      diff: buildLineDiff(beforeContent, null),
+    };
+    staged.set(resolved.relPosix, edit);
+    onEvent({ type: "staged_edit", edit });
+    return { ok: true, staged: true, path: resolved.relPosix, action: "delete" };
+  }
+
+  return { error: `Unknown tool: ${name}` };
+}

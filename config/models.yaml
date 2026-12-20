@@ -1,5 +1,5 @@
 version: "2"
-defaultMode: "manual"
+defaultMode: "free"
 maxValidationRetries: 2
 maxBackoffRetries: 1
 baseBackoffMs: 1500
