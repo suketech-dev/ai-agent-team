@@ -281,7 +281,7 @@ function buildMentionedFilesContext(repoRoot: string, rawPrompt: string): string
     model: builderModel,
     role: "builder",
     systemInstruction: [
-      "You are the Builder (Review-First). Follow the plan and call propose_edit promptly.",
+      "You are the Builder (Review-First). Follow the plan and prefer edit_file for targeted changes to existing files and use propose_edit for new files or full rewrites.",
       ESM_RULE,
       "Do not claim files are saved to disk.",
       builderSkills,
