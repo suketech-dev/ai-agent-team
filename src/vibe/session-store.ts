@@ -61,6 +61,6 @@ export function listSessions(repoRoot: string, limit = 20): Array<Omit<SessionRe
     }
   }
   return items
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))
     .slice(0, limit);
 }

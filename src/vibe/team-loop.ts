@@ -18,12 +18,28 @@ const CALL_TIMEOUT_MS = 45_000;
 const ESM_RULE =
   'This repo uses ESM ("type": "module"). ALWAYS include .js extensions on relative TypeScript imports (e.g. import { x } from "../src/utils/foo.js").';
 
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
+    if (signal?.aborted) {
+      reject(new Error("Run cancelled by user"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Run cancelled by user"));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new Error(`${label} timed out after ${ms / 1000}s`));
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
     promise.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); }
+      (v) => { cleanup(); resolve(v); },
+      (e) => { cleanup(); reject(e); }
     );
   });
 }
@@ -62,7 +78,8 @@ async function runRoleAgent(params: {
         },
       }),
       CALL_TIMEOUT_MS,
-      `${params.role} step ${step + 1}`
+      `${params.role} step ${step + 1}`,
+      params.signal
     );
 
     const candidateContent = res.candidates?.[0]?.content;
@@ -84,13 +101,16 @@ async function runRoleAgent(params: {
         tool: `${params.role}:${toolName}`,
         args: toolName === "propose_edit" ? { path: args.path, reason: args.reason } : args,
       });
-      const result = executeVibeTool(
-        params.repoRoot,
-        params.staged,
-        toolName,
-        args,
-        emitWithSession
-      );
+      const allowedTools = new Set(params.tools.map((t) => t.name));
+      const result = allowedTools.has(toolName)
+        ? executeVibeTool(
+            params.repoRoot,
+            params.staged,
+            toolName,
+            args,
+            emitWithSession
+          )
+        : { error: `Tool "${toolName}" is not permitted for role "${params.role}"` };
       responseParts.push({ functionResponse: { name: toolName, response: result } });
     }
     contents.push({ role: "user", parts: responseParts });
@@ -216,7 +236,7 @@ export async function runVibeTeamLoop(params: {
   });
 
   const diffText = summarizeStagedDiffs(staged);
-  const [review, qaNotes] = await Promise.all([
+  const [reviewRes, qaRes] = await Promise.allSettled([
     runRoleAgent({
       ai,
       model: fastModel,
@@ -253,6 +273,12 @@ export async function runVibeTeamLoop(params: {
       onEvent: params.onEvent,
     }),
   ]);
+  const review = reviewRes.status === "fulfilled"
+    ? reviewRes.value
+    : `[Reviewer skipped: ${reviewRes.reason instanceof Error ? reviewRes.reason.message : String(reviewRes.reason)}]`;
+  const qaNotes = qaRes.status === "fulfilled"
+    ? qaRes.value
+    : `[QA skipped: ${qaRes.reason instanceof Error ? qaRes.reason.message : String(qaRes.reason)}]`;
 
   const stagedEdits = Array.from(staged.values());
   const sec = ((Date.now() - totalStart) / 1000).toFixed(1);

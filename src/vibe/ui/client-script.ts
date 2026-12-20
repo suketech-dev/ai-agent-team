@@ -415,6 +415,7 @@ async function streamEndpoint(endpoint, body) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buf = "";
+    let hadError = false;
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -437,6 +438,7 @@ async function streamEndpoint(endpoint, body) {
           el("panel-notes").innerHTML = '<div class="prose">' + esc(ev.message) + '</div>';
         }
         if (ev.type === "error") {
+          hadError = true;
           appendLog("ERROR: " + ev.message, "err");
           setHeaderState("error", "Error");
         }
@@ -449,7 +451,7 @@ async function streamEndpoint(endpoint, body) {
       el("acceptBtn").disabled = false;
       el("rejectBtn").disabled = false;
       setHeaderState("staged", stagedEdits.size + " staged");
-    } else {
+    } else if (!hadError) {
       setHeaderState("ready", "Ready");
     }
   } catch (err) {
