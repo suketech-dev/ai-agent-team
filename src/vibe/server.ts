@@ -385,6 +385,33 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (url.pathname === "/api/vibe/workspace/browse") {
+      if (running) {
+        sendJson(res, 409, { error: "Cannot switch workspace while a Vibe run is in progress" });
+        return;
+      }
+      if (process.platform !== "darwin") {
+        sendJson(res, 501, { error: "Folder picker is currently supported on macOS only" });
+        return;
+      }
+      try {
+        const { stdout } = await execFileAsync("osascript", [
+          "-e",
+          'POSIX path of (choose folder with prompt "Select Target Project Folder")',
+        ]);
+        const picked = stdout.trim();
+        sendJson(res, 200, { cancelled: !picked, path: picked });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("-128") || msg.includes("User canceled")) {
+          sendJson(res, 200, { cancelled: true });
+        } else {
+          sendJson(res, 500, { error: "Cannot open folder picker" });
+        }
+      }
+      return;
+    }
+
     if (url.pathname === "/api/vibe/workspace") {
       if (running) {
         sendJson(res, 409, { error: "Cannot switch workspace while a Vibe run is in progress" });

@@ -15,18 +15,22 @@ function updateSummaryDock() {
     totalAdd += st.add;
     totalDel += st.del;
   });
-  el("tabDiffs").textContent = "Diffs (" + count + ")";
+  setDiffCount(count);
   el("toggleAllBtn").disabled = count === 0;
   if (count === 0) {
     el("dockSummary").textContent = "No active changes";
+    el("acceptBtn").textContent = "Accept All & Verify";
     return;
   }
   const applied = appliedPaths.size;
+  const pendingCount = Math.max(count - applied, 0);
+  el("acceptBtn").textContent = pendingCount > 0 ? "Accept All & Verify (" + pendingCount + ")" : "Accept All & Verify";
   el("dockSummary").innerHTML =
-    '<span>' + count + ' file(s)</span>' +
+    '<span>' + count + (count === 1 ? ' file' : ' files') + '</span>' +
     '<span class="badge ok">+' + totalAdd + '</span>' +
     '<span class="badge err">-' + totalDel + '</span>' +
-    (applied > 0 ? '<span class="badge blue">' + applied + ' applied</span>' : '');
+    (applied > 0 ? '<span class="badge blue">' + applied + ' applied</span>' : '') +
+    (applied > 0 && pendingCount > 0 ? '<span class="badge warn">' + pendingCount + ' pending</span>' : '');
 }
 
 function buildUnifiedHtml(diff) {

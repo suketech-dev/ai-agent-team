@@ -26,16 +26,24 @@ function showToast(msg) {
 function setHeaderState(kind, label) {
   el("headerDot").className = "state-dot " + kind;
   el("headerStateText").textContent = label;
+  const sb = el("statusbar");
+  if (sb) sb.setAttribute("data-state", kind);
+  const sbt = el("sbStateText");
+  if (sbt) sbt.textContent = label;
 }
 
 function appendLog(text, kind) {
+  const feed = el("status");
+  const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
   const line = document.createElement("div");
   line.className = "log-line " + (kind || "");
   const tag = kind === "tool" ? "→" : kind === "ok" ? "✓" : kind === "err" ? "!" : "●";
-  line.innerHTML = '<span class="log-tag">' + tag + '</span><span>' + esc(text) + '</span>';
-  const feed = el("status");
+  const now = new Date();
+  const ts = [now.getHours(), now.getMinutes(), now.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+  line.innerHTML = '<span class="log-time">' + ts + '</span><span class="log-tag">' + tag + '</span><span>' + esc(text) + '</span>';
   feed.appendChild(line);
-  feed.scrollTop = feed.scrollHeight;
+  while (feed.children.length > 500) feed.removeChild(feed.firstChild);
+  if (nearBottom) feed.scrollTop = feed.scrollHeight;
 }
 
 function applyTheme(theme) {
@@ -48,19 +56,43 @@ el("themeBtn").onclick = () => {
   applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
 };
 
+const TAB_TITLES = { files: "Files", diffs: "Diffs", notes: "Team Notes", verify: "Verify", sessions: "Sessions" };
 function selectTab(name) {
-  document.querySelectorAll(".tab").forEach((b) => {
-    b.setAttribute("aria-selected", b.dataset.tab === name ? "true" : "false");
+  if (name === "notes" || name === "verify" || name === "log") { showBottomTab(name); return; }
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    const on = b.dataset.tab === name;
+    b.setAttribute("aria-selected", on ? "true" : "false");
+    b.tabIndex = on ? 0 : -1;
   });
   document.querySelectorAll(".panel").forEach((p) => {
     p.classList.toggle("active", p.id === "panel-" + name);
   });
   el("diffTools").style.visibility = name === "diffs" ? "visible" : "hidden";
+  const vt = el("viewTitle");
+  if (vt) vt.textContent = TAB_TITLES[name] || name;
   if (name === "sessions") loadSessions();
   if (name === "files") loadProjectFiles();
 }
-document.querySelectorAll(".tab").forEach((b) => {
+function setDiffCount(n) {
+  const b = el("diffBadge");
+  if (b) { b.textContent = n > 99 ? "99+" : String(n); b.hidden = n === 0; }
+  const t = el("tabDiffs");
+  if (t) t.setAttribute("aria-label", "Diffs (" + n + ")");
+  const sbd = el("sbDiffs");
+  if (sbd) sbd.textContent = "Δ " + n + (n === 1 ? " file" : " files");
+}
+document.querySelectorAll("[data-tab]").forEach((b) => {
   b.onclick = () => selectTab(b.dataset.tab);
+});
+el("rail")?.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  const tabs = Array.from(document.querySelectorAll("#rail [data-tab]"));
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const next = tabs[(i + (e.key === "ArrowDown" ? 1 : -1) + tabs.length) % tabs.length];
+  next.focus();
+  selectTab(next.dataset.tab);
 });
 
 document.querySelectorAll("[data-preset]").forEach((btn) => {
@@ -116,5 +148,21 @@ document.addEventListener("keydown", (e) => {
     setSidebarCollapsed(!m?.classList.contains("sidebar-collapsed"));
   }
 });
+
+(function initStatusBar() {
+  const label = el("repoNameLabel");
+  const out = el("sbWorkspaceName");
+  if (label && out) {
+    out.textContent = label.textContent;
+    new MutationObserver(() => { out.textContent = label.textContent; }).observe(label, { childList: true, characterData: true, subtree: true });
+  }
+  el("sbWorkspace")?.addEventListener("click", () => el("wsBtn").click());
+  el("sbPanel")?.addEventListener("click", () => el("sidebarToggleBtn").click());
+  const mode = el("modeSel");
+  const sbMode = el("sbMode");
+  const syncMode = () => { if (mode && sbMode) sbMode.textContent = mode.options[mode.selectedIndex].text; };
+  if (mode) mode.addEventListener("change", syncMode);
+  syncMode();
+})();
 `;
 }

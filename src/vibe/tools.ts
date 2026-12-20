@@ -65,6 +65,25 @@ export const VIBE_TOOL_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: "edit_file",
+    description:
+      "Surgically replace an exact existing snippet in a repo file and stage the edit for review. Preferred over propose_edit for modifying existing files.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        path: { type: Type.STRING, description: "Repo-relative file path" },
+        search: { type: Type.STRING, description: "Exact existing substring to find" },
+        replace: { type: Type.STRING, description: "Replacement substring" },
+        replaceAll: {
+          type: Type.BOOLEAN,
+          description: "Replace all occurrences when true (default: false; fails if ambiguous)",
+        },
+        summary: { type: Type.STRING, description: "Short description of the edit" },
+      },
+      required: ["path", "search", "replace"],
+    },
+  },
+  {
     name: "propose_edit",
     description: "Stage a full-file create or update for user review (does NOT write to disk until accepted).",
     parameters: {
@@ -156,6 +175,81 @@ export function executeVibeTool(
     const buf = fs.readFileSync(resolved.absPath);
     if (isBinaryBuffer(buf)) return { error: "Binary file cannot be read as UTF-8" };
     return { path: resolved.relPosix, staged: false, content: buf.toString("utf8") };
+  }
+
+  if (name === "edit_file") {
+    const relPath = typeof rawArgs.path === "string" ? rawArgs.path : "";
+    const search = typeof rawArgs.search === "string" ? rawArgs.search : "";
+    const replace = typeof rawArgs.replace === "string" ? rawArgs.replace : "";
+    const replaceAll = rawArgs.replaceAll === true;
+    const reason =
+      typeof rawArgs.reason === "string" && rawArgs.reason.trim()
+        ? rawArgs.reason.trim()
+        : typeof rawArgs.summary === "string" && rawArgs.summary.trim()
+          ? rawArgs.summary.trim()
+          : "Surgical edit";
+
+    if (!search.length) {
+      return { error: "edit_file requires a non-empty search string" };
+    }
+
+    const resolved = resolveSafeRepoPath(repoRoot, relPath);
+    if (!resolved.ok) return { error: resolved.error };
+
+    const existingStaged = staged.get(resolved.relPosix);
+    let baseContent = "";
+    let beforeContent: string | null = null;
+
+    if (existingStaged) {
+      if (existingStaged.action === "delete" || existingStaged.afterContent === null) {
+        return { error: `Cannot edit deleted staged file: ${resolved.relPosix}` };
+      }
+      baseContent = existingStaged.afterContent;
+      beforeContent = existingStaged.beforeContent;
+    } else {
+      if (!fs.existsSync(resolved.absPath)) {
+        return { error: `File not found for edit_file: ${resolved.relPosix}` };
+      }
+      const st = fs.statSync(resolved.absPath);
+      if (!st.isFile()) return { error: `Target is not a file: ${resolved.relPosix}` };
+      if (st.size > MAX_READ_BYTES) {
+        return { error: `File exceeds ${MAX_READ_BYTES} bytes limit` };
+      }
+      const buf = fs.readFileSync(resolved.absPath);
+      if (isBinaryBuffer(buf)) {
+        return { error: `Binary file cannot be edited: ${resolved.relPosix}` };
+      }
+      baseContent = buf.toString("utf8");
+      beforeContent = baseContent;
+    }
+
+    const firstIdx = baseContent.indexOf(search);
+    if (firstIdx === -1) {
+      return { error: `Search snippet not found in ${resolved.relPosix}` };
+    }
+    if (!replaceAll && baseContent.indexOf(search, firstIdx + search.length) !== -1) {
+      return {
+        error: `Search snippet matched multiple locations in ${resolved.relPosix}; provide more context or set replaceAll: true`,
+      };
+    }
+
+    const afterContent = replaceAll
+      ? baseContent.split(search).join(replace)
+      : baseContent.slice(0, firstIdx) + replace + baseContent.slice(firstIdx + search.length);
+
+    const action: StagedEdit["action"] = beforeContent === null ? "create" : "update";
+    const diff = buildLineDiff(beforeContent ?? "", afterContent);
+    const edit: StagedEdit = {
+      path: resolved.relPosix,
+      action,
+      reason: existingStaged ? `${existingStaged.reason}; ${reason}` : reason,
+      beforeContent,
+      afterContent,
+      diff,
+    };
+    staged.set(resolved.relPosix, edit);
+    onEvent({ type: "staged_edit", edit });
+    return { ok: true, path: resolved.relPosix, action, replacements: replaceAll ? "all" : 1 };
   }
 
   if (name === "propose_edit") {

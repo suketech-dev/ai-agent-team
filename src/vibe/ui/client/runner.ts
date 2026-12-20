@@ -48,6 +48,7 @@ async function streamEndpoint(endpoint, body) {
   allCollapsed = false;
   el("toggleAllBtn").textContent = "Collapse All";
   resetPipeline();
+  showBottomTab("log");
   selectTab("diffs");
   setHeaderState("running", "Running...");
 
@@ -100,6 +101,7 @@ async function streamEndpoint(endpoint, body) {
         }
         if (ev.type === "error") {
           hadError = true;
+          finalizeActiveStage("failed");
           appendLog("ERROR: " + ev.message, "err");
           setHeaderState("error", "Error");
         }
@@ -117,6 +119,7 @@ async function streamEndpoint(endpoint, body) {
     }
   } catch (err) {
     const aborted = err?.name === "AbortError";
+    finalizeActiveStage(aborted ? "stopped" : "failed");
     appendLog(aborted ? "Cancelled by user" : (err?.message || String(err)), aborted ? "muted" : "err");
     setHeaderState(aborted ? "ready" : "error", aborted ? "Cancelled" : "Error");
   } finally {
