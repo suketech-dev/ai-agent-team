@@ -15,62 +15,21 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
     <span class="badge" id="headerState"><span class="state-dot ready" id="headerDot"></span><span id="headerStateText">Ready</span></span>
     <span class="badge">${escServer(params.modelName)}</span>
     <button id="themeBtn" class="ghost sm" type="button" aria-label="สลับธีม Light/Dark">Light</button>
+    <button id="sidebarToggleBtn" class="ghost sm" type="button" title="Toggle AI Panel (⌘B)" aria-label="Toggle AI Panel">◨</button>
   </div>
 </header>
 
 <main>
-  <section class="left" aria-label="Prompt Composer">
-    <label class="field-label" for="prompt">
-      <span>Instruction</span>
-      <span><span class="kbd">⌘↵</span> Run · <span class="kbd">Esc</span> Stop</span>
-    </label>
-    <textarea id="prompt" placeholder="อธิบายสิ่งที่ต้องการให้ทีม AI เสนอการแก้ไข (Review-First ก่อนเขียนลงไฟล์จริง)..."></textarea>
-
-    <div class="presets" aria-label="Quick prompts">
-      <button type="button" class="chip" data-preset="Refactor โค้ดส่วนที่ซับซ้อนให้กระชับและอ่านง่ายขึ้นโดยไม่เปลี่ยนพฤติกรรม">Refactor</button>
-      <button type="button" class="chip" data-preset="เพิ่ม unit tests ครอบคลุม edge cases สำคัญของโมดูลที่เกี่ยวข้อง">Add tests</button>
-      <button type="button" class="chip" data-preset="ตรวจสอบและแก้ bug พร้อมอธิบายสาเหตุที่พบ">Fix bug</button>
-      <button type="button" class="chip" data-preset="Audit ความปลอดภัยและจุดเสี่ยงในไฟล์หลัก แล้วเสนอ patch ที่ปลอดภัยที่สุด">Security audit</button>
-    </div>
-
-    <div class="row">
-      <select id="modeSel" aria-label="Agent mode">
-        <option value="team">Team · 4 agents</option>
-        <option value="fast">Fast · Builder only</option>
-      </select>
-      <button id="runBtn" class="primary" type="button">Run</button>
-      <button id="stopBtn" class="ghost" type="button" disabled>Stop</button>
-      <span id="timer" class="timer">0.0s</span>
-    </div>
-
-    <div class="pipeline" role="list" aria-label="Agent pipeline">
-      <div class="node" id="st-architect" role="listitem"><span class="node-title"><span class="node-dot"></span>Architect</span><small>idle</small></div>
-      <div class="node" id="st-builder" role="listitem"><span class="node-title"><span class="node-dot"></span>Builder</span><small>idle</small></div>
-      <div class="node" id="st-reviewer" role="listitem"><span class="node-title"><span class="node-dot"></span>Reviewer</span><small>idle</small></div>
-      <div class="node" id="st-qa" role="listitem"><span class="node-title"><span class="node-dot"></span>QA</span><small>idle</small></div>
-    </div>
-
-    <div class="feed-wrap">
-      <div class="feed-head">
-        <span>Activity Log</span>
-        <button id="clearLogBtn" class="ghost sm" type="button" style="height:20px;padding:0 6px;font-size:10.5px;">Clear</button>
-      </div>
-      <div id="status" class="feed" role="log" aria-live="polite">
-        <div class="log-line muted"><span class="log-tag">●</span><span>Ready. Changes are staged for review before touching disk.</span></div>
-      </div>
-    </div>
-  </section>
-
   <section class="right" aria-label="Workspace">
     <div class="topbar">
       <nav class="tabs" role="tablist" aria-label="Views">
-        <button class="tab" role="tab" aria-selected="true" data-tab="diffs" id="tabDiffs">Diffs (0)</button>
+        <button class="tab" role="tab" aria-selected="true" data-tab="files" id="tabFiles">Files</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="diffs" id="tabDiffs">Diffs (0)</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="notes" id="tabNotes">Team Notes</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="verify" id="tabVerify">Verify</button>
         <button class="tab" role="tab" aria-selected="false" data-tab="sessions" id="tabSessions">Sessions</button>
-        <button class="tab" role="tab" aria-selected="false" data-tab="files" id="tabFiles">Files</button>
       </nav>
-      <div class="tab-tools" id="diffTools">
+      <div class="tab-tools" id="diffTools" style="visibility:hidden;">
         <div class="seg" role="group" aria-label="Diff layout">
           <button type="button" id="viewUnified" class="active">Unified</button>
           <button type="button" id="viewSplit">Split</button>
@@ -79,7 +38,7 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
       </div>
     </div>
 
-    <div class="panel active" role="tabpanel" id="panel-diffs" aria-labelledby="tabDiffs">
+    <div class="panel" role="tabpanel" id="panel-diffs" aria-labelledby="tabDiffs">
       <div class="empty-stage">
         <div class="empty-icon" aria-hidden="true">Δ</div>
         <h2>No staged diffs yet</h2>
@@ -100,25 +59,31 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
       <div class="empty">Verification output (typecheck &amp; test) will appear here after accepting edits.</div>
     </div>
 
-    <div class="panel" role="tabpanel" id="panel-files" aria-labelledby="tabFiles">
+    <div class="panel panel-flush active" role="tabpanel" id="panel-files" aria-labelledby="tabFiles">
       <div class="files-layout">
         <aside class="tree-pane">
           <div class="tree-toolbar">
             <input id="fileSearch" type="search" placeholder="Filter files..." autocomplete="off" />
-            <button id="treeToggleBtn" type="button" class="sm ghost" title="Expand / Collapse All">±</button>
+            <button id="treeToggleBtn" type="button" class="sm ghost" title="Expand / Collapse All">All</button>
             <button id="treeRefreshBtn" type="button" class="sm ghost" title="Refresh">↻</button>
           </div>
-          <div id="fileTreeMeta" class="tree-meta"></div>
           <div id="fileTree" class="tree-list"><div class="empty">Loading files...</div></div>
+          <div id="fileTreeMeta" class="tree-meta"></div>
         </aside>
         <section class="preview-pane">
           <div id="filePreviewHead" class="preview-head">
-            <span class="muted">Select a file to preview</span>
+            <span class="muted">No file selected</span>
           </div>
-          <div id="filePreviewBody" class="preview-body"><div class="empty">Click any file in the tree to inspect its contents.</div></div>
+          <div id="filePreviewBody" class="preview-body">
+            <div class="preview-empty">
+              <div class="empty-icon" aria-hidden="true">⌘</div>
+              <div>Click any file in the tree to inspect its contents.</div>
+            </div>
+          </div>
         </section>
       </div>
     </div>
+
     <div class="panel" role="tabpanel" id="panel-sessions" aria-labelledby="tabSessions">
       <div class="sess-controls">
         <input id="sessSearch" class="input" type="search" placeholder="ค้นหา session หรือ prompt..." aria-label="Search sessions" />
@@ -139,15 +104,54 @@ export function renderVibeMarkup(params: { repoName: string; modelName: string }
     <div class="action-dock" aria-label="Review actions">
       <div class="dock-info" id="dockSummary">No active changes</div>
       <div class="dock-actions">
-        <button id="undoBtn" class="ghost" type="button" disabled>Undo</button>
-        <button id="fixBtn" class="ghost" type="button" disabled>Auto-Fix</button>
-        <button id="rejectBtn" class="danger" type="button" disabled>Reject</button>
-        <button id="acceptBtn" class="success" type="button" disabled>Accept All &amp; Verify</button>
+        <button id="undoBtn" class="ghost sm" type="button" disabled>Undo</button>
+        <button id="fixBtn" class="ghost sm" type="button" disabled>Auto-Fix</button>
+        <button id="rejectBtn" class="danger sm" type="button" disabled>Reject</button>
+        <button id="acceptBtn" class="success sm" type="button" disabled>Accept All &amp; Verify</button>
       </div>
     </div>
   </section>
-</main>
+  <section class="left" aria-label="Prompt Composer">
+    <div class="pipeline" role="list" aria-label="Agent pipeline">
+      <div class="node" id="st-architect" role="listitem"><span class="node-title"><span class="node-dot"></span>Arch</span><small>idle</small></div>
+      <div class="node" id="st-builder" role="listitem"><span class="node-title"><span class="node-dot"></span>Build</span><small>idle</small></div>
+      <div class="node" id="st-reviewer" role="listitem"><span class="node-title"><span class="node-dot"></span>Review</span><small>idle</small></div>
+      <div class="node" id="st-qa" role="listitem"><span class="node-title"><span class="node-dot"></span>QA</span><small>idle</small></div>
+    </div>
 
+    <div class="feed-wrap">
+      <div class="feed-head">
+        <span>Activity Log</span>
+        <button id="clearLogBtn" class="ghost sm" type="button" style="height:20px;padding:0 6px;font-size:10.5px;">Clear</button>
+      </div>
+      <div id="status" class="feed" role="log" aria-live="polite">
+        <div class="log-line muted"><span class="log-tag">●</span><span>Ready. Changes are staged for review before touching disk.</span></div>
+      </div>
+    </div>
+
+    <div class="composer-sec">
+      <div class="presets" aria-label="Quick prompts">
+        <button type="button" class="chip" data-preset="Refactor โค้ดส่วนที่ซับซ้อนให้กระชับและอ่านง่ายขึ้นโดยไม่เปลี่ยนพฤติกรรม">Refactor</button>
+        <button type="button" class="chip" data-preset="เพิ่ม unit tests ครอบคลุม edge cases สำคัญของโมดูลที่เกี่ยวข้อง">Add tests</button>
+        <button type="button" class="chip" data-preset="ตรวจสอบและแก้ bug พร้อมอธิบายสาเหตุที่พบ">Fix bug</button>
+        <button type="button" class="chip" data-preset="Audit ความปลอดภัยและจุดเสี่ยงในไฟล์หลัก แล้วเสนอ patch ที่ปลอดภัยที่สุด">Security audit</button>
+      </div>
+
+      <textarea id="prompt" placeholder="พิมพ์คำสั่งให้ทีม AI แก้โค้ด (⌘↵ เพื่อส่ง · Esc เพื่อหยุด)..."></textarea>
+
+      <div class="row">
+        <select id="modeSel" aria-label="Agent mode">
+          <option value="team">Team · 4 agents</option>
+          <option value="fast">Fast · Builder only</option>
+        </select>
+        <button id="runBtn" class="primary" type="button">Run</button>
+        <button id="stopBtn" class="ghost" type="button" disabled>Stop</button>
+        <span id="timer" class="timer">0.0s</span>
+      </div>
+    </div>
+  </section>
+
+</main>
 
 <div id="wsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wsModalTitle">
   <div class="modal">

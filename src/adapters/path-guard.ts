@@ -16,6 +16,7 @@ export const DEFAULT_DENY_PATTERNS = [
   "*.db",
   "*.db-shm",
   "*.db-wal",
+  ".DS_Store",
 ];
 
 function globToRegex(pattern: string): RegExp {

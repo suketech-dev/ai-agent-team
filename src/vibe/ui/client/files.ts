@@ -152,4 +152,6 @@ el("treeToggleBtn")?.addEventListener("click", () => {
   treeAllExpanded = !treeAllExpanded;
   if (!treeAllExpanded) expandedDirs.clear();
   renderFileTree();
-});`;
+});
+loadProjectFiles();
+`;

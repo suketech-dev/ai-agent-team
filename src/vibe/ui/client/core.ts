@@ -95,5 +95,26 @@ el("toggleAllBtn").onclick = () => {
     if (chev) chev.textContent = allCollapsed ? "▸" : "▾";
   });
   el("toggleAllBtn").textContent = allCollapsed ? "Expand All" : "Collapse All";
-};`;
+};
+function setSidebarCollapsed(collapsed) {
+  const m = document.querySelector("main");
+  if (!m) return;
+  m.classList.toggle("sidebar-collapsed", collapsed);
+  localStorage.setItem("vibe_sidebar", collapsed ? "collapsed" : "open");
+  const btn = el("sidebarToggleBtn");
+  if (btn) btn.setAttribute("aria-pressed", collapsed ? "true" : "false");
+}
+setSidebarCollapsed(localStorage.getItem("vibe_sidebar") === "collapsed");
+el("sidebarToggleBtn")?.addEventListener("click", () => {
+  const m = document.querySelector("main");
+  setSidebarCollapsed(!m?.classList.contains("sidebar-collapsed"));
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    const m = document.querySelector("main");
+    setSidebarCollapsed(!m?.classList.contains("sidebar-collapsed"));
+  }
+});
+`;
 }
